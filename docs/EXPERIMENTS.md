@@ -291,3 +291,16 @@ Re-rank only the queries whose stage-1 top-1/top-2 margin is below τ. On the fu
 | 100% | 3,896 | 58.77 | 70.49 | 81.56 | 58.77 |
 
 The margin gate reaches the full re-rank quality at ~50% of the VLM cost, and slightly exceeds it at 65%: re-ranking confident queries can only hurt. It beats a random gate of the same size by ~1 R@1 at 35–45%. Plot: outputs/cascade/cascade.png.
+
+## 17. UltraEdit for the Combiner
+
+UltraEdit (CC-BY-4.0): 30,000 filtered triplets, 50,130 images. Embedded in 1,411 s on the L4; 0 near-duplicates of CIRR val.
+
+| Train sets | head-alone val R@1 | R@5 | R@10 | Rsub@1 |
+|---|---|---|---|---|
+| CIRR | 43.63 | 74.48 | 84.14 | 69.86 |
+| CIRR 0.7 + UltraEdit 0.3 | **45.01** | 74.96 | 84.31 | 69.65 |
+| CIRR 0.6 + FIQ 0.25 + UltraEdit 0.15 | 44.20 | 75.13 | 84.17 | 69.05 |
+
+Like FashionIQ, edit-style data lifts the head alone by about +1.4 R@1. In the full blend the head's gains are absorbed (see §14).
+Takeaway for the report: extra data helps the *weaker* component. Once strong fine-tuned retrievers dominate the blend, CIRR val stops reflecting it. These sets are kept for their likely PinPoint value (edit/swap instructions, products).
