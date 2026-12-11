@@ -42,6 +42,11 @@ Models (all loaded with the NATIVE transformers classes; no remote code runs):
       --multi-ref mean gives the per-image-then-mean behaviour of the other models).
       NOTE: CIRR train is in MMEB-train, which the Qwen3-VL-Embedding training data probably includes, so
       this is not strictly zero-shot on CIRR either.
+  qwen3-vl-emb-2b-ft  the same model with a query-side LoRA adapter (scripts/finetune_qwen3emb.py) loaded with
+      peft from $CIR_ROOT/cache/finetuned/qwen3-vl-emb-2b-lora/. The adapter is used for QUERIES only; gallery
+      images are encoded by the BASE model (adapter disabled), so the gallery cache is the base model's
+      index_public.npz, copied byte for byte into cache/qwen3-vl-emb-2b-ft/ (encoded only if the base cache is
+      missing, and then written to the base folder too). Settings carry the adapter's fingerprint (query side).
 
 Queries with 2+ reference images (PinPoint; CIRR has none): one fused embedding per reference image with the
 same instruction, then the mean, re-normalised (qwen3-vl-emb-2b: all images in one prompt, see above).
@@ -87,7 +92,7 @@ GME_DEFAULT_INSTRUCTION = "You are a helpful assistant."
 # documents get the card's default system prompt.
 QWEN3_CIRR_INSTRUCTION = "Given an image, find a similar everyday image with the described changes:"
 QWEN3_DEFAULT_INSTRUCTION = "Represent the user's input."
-QUERY_ONLY_SETTINGS = ("instruction", "multi_ref")  # settings that do not change gallery embeddings
+QUERY_ONLY_SETTINGS = ("instruction", "multi_ref", "adapter", "adapter_weights")  # settings that do not change gallery embeddings
 FINETUNED = CACHE / "finetuned"  # scripts/finetune_bgevl.py writes its best model here
 MODELS = {  # name -> (model id or local dir, backend, default batch)
     "bge-vl-base": ("BAAI/BGE-VL-base", "bge", 64),
@@ -97,8 +102,13 @@ MODELS = {  # name -> (model id or local dir, backend, default batch)
     # BGE-VL fine-tuned on CIRR train (NOT zero-shot); caches go to cache/<name>/ (see cache_tag)
     "bge-vl-base-ft": (str(FINETUNED / "bge-vl-base-cirr"), "bge", 64),
     "bge-vl-large-ft": (str(FINETUNED / "bge-vl-large-cirr"), "bge", 64),
+    # Qwen3-VL-Embedding-2B + query-side LoRA (scripts/finetune_qwen3emb.py); the path is the ADAPTER dir
+    "qwen3-vl-emb-2b-ft": (str(FINETUNED / "qwen3-vl-emb-2b-lora"), "qwen3", 4),
 }
-LOCAL_MODELS = {"bge-vl-base-ft", "bge-vl-large-ft"}
+LOCAL_MODELS = {"bge-vl-base-ft", "bge-vl-large-ft", "qwen3-vl-emb-2b-ft"}
+# adapter models: name -> base model name; the gallery is the base model's (adapter disabled)
+ADAPTER_BASE = {"qwen3-vl-emb-2b-ft": "qwen3-vl-emb-2b"}
+ADAPTER_FILE = "adapter_model.safetensors"
 # visual-token budget per backend: (min, max); 1 visual token = (2 * patch)^2 pixels after the 2x2 merge
 IMAGE_TOKENS = {"gme": (256, 1280), "qwen3": (4, 320)}
 TOKEN_PIXELS = {"gme": 28 * 28, "qwen3": 32 * 32}
@@ -110,12 +120,13 @@ def cache_tag(name: str) -> str:
     return name if name in LOCAL_MODELS else tag(MODELS[name][0])
 
 
-def weights_fingerprint(model_dir: str | Path) -> str:
-    """Size + sha1 of the first/last 8 MiB of model.safetensors: a retrained model invalidates the caches."""
+def weights_fingerprint(model_dir: str | Path, fname: str = "model.safetensors") -> str:
+    """Size + sha1 of the first/last 8 MiB of the weights file: a retrained model invalidates the caches."""
     import hashlib
-    f = Path(model_dir) / "model.safetensors"
+    f = Path(model_dir) / fname
     if not f.exists():
-        raise SystemExit(f"no fine-tuned model at {model_dir} (run scripts/finetune_bgevl.py first)")
+        raise SystemExit(f"no fine-tuned {fname} at {model_dir} "
+                         f"(run scripts/finetune_{'qwen3emb' if 'adapter' in fname else 'bgevl'}.py first)")
     size, h, chunk = f.stat().st_size, hashlib.sha1(), 8 << 20
     with open(f, "rb") as fh:
         h.update(fh.read(chunk))
@@ -367,7 +378,8 @@ class Qwen3VLEmbEncoder:
 
     def __init__(self, model_id: str, device: str, dtype: str = "bfloat16", min_image_tokens: int = 4,
                  max_image_tokens: int = 320, max_length: int = 8192, instruction: str = QWEN3_CIRR_INSTRUCTION,
-                 attn_implementation: str = "sdpa", multi_ref: str = "interleave", load_model: bool = True):
+                 attn_implementation: str = "sdpa", multi_ref: str = "interleave", load_model: bool = True,
+                 adapter: str | None = None):
         import torch
         from transformers import AutoProcessor
         self.model_id = model_id
@@ -390,10 +402,25 @@ class Qwen3VLEmbEncoder:
             if missing:
                 raise RuntimeError(f"{model_id}: missing weights {missing[:5]}")
             self.model = model.to(self.device).eval()
+        self.peft = None
+        if adapter:
+            self.attach_adapter(adapter)
         self.settings = {"model_id": model_id, "dtype": str(self.dtype), "min_image_tokens": min_image_tokens,
                          "max_image_tokens": max_image_tokens, "max_length": max_length,
                          "instruction": instruction, "gallery_instruction": QWEN3_DEFAULT_INSTRUCTION,
                          "pooling": "last-token", "positions": "mrope", "multi_ref": multi_ref}
+
+    def attach_adapter(self, adapter_dir: str):
+        """Load a peft LoRA adapter into self.model IN PLACE (self.model keeps its type, so _forward is unchanged);
+        self.peft is the PeftModel wrapper, used to switch the adapter off for gallery images."""
+        from peft import PeftModel
+        self.peft = PeftModel.from_pretrained(self.model, adapter_dir, is_trainable=False).eval()
+
+    def gallery_mode(self):
+        """Context in which the BASE model runs (adapter disabled): gallery images always use the base model."""
+        import contextlib
+        p = getattr(self, "peft", None)
+        return p.disable_adapter() if p is not None else contextlib.nullcontext()
 
     def _size(self) -> dict:
         return {"shortest_edge": self.min_pixels, "longest_edge": self.max_pixels}
@@ -427,22 +454,30 @@ class Qwen3VLEmbEncoder:
     def num_params(self) -> int:
         return sum(p.numel() for p in self.model.parameters())  # lm_head tied: counted once
 
-    def _embed(self, texts: list, image_lists: list, instruction: str):
-        import torch
+    def batch_inputs(self, texts: list, image_lists: list, instruction: str) -> dict:
+        """Processor inputs for one batch (CPU tensors; safe to build in DataLoader workers)."""
         enc = self._inputs(texts, image_lists, instruction)
         n_img = sum(len(ims) for ims in image_lists)
         if n_img and int(enc["image_grid_thw"].shape[0]) != n_img:
             raise RuntimeError(f"{n_img} images but {enc['image_grid_thw'].shape[0]} image grids")
+        return dict(enc)
+
+    def forward(self, enc: dict):
+        """L2-normalised float32 embeddings [B, D] on the device, WITH autograd if enabled (the training path)."""
+        import torch
         enc = {k: (v.to(self.device, self.dtype) if k == "pixel_values" else v.to(self.device))
                for k, v in enc.items()}
         hid = self.model.model(**enc, use_cache=False).last_hidden_state
         e = last_token_pool(hid, enc["attention_mask"]).float()
-        return torch.nn.functional.normalize(e, dim=-1).cpu()
+        return torch.nn.functional.normalize(e, dim=-1)
+
+    def _embed(self, texts: list, image_lists: list, instruction: str):
+        return self.forward(self.batch_inputs(texts, image_lists, instruction)).cpu()
 
     def encode_images(self, images, batch_size: int = 4) -> np.ndarray:
         import torch
         out = []
-        with torch.inference_mode():
+        with torch.inference_mode(), self.gallery_mode():
             for i in range(0, len(images), batch_size):
                 b = images[i:i + batch_size]
                 out.append(self._embed([None] * len(b), [[im] for im in b], QWEN3_DEFAULT_INSTRUCTION).numpy())
@@ -463,13 +498,17 @@ def image_budget(backend: str, a) -> tuple[int, int]:
 
 def load_encoder(name: str, device: str, a) -> object:
     model_id, backend, _ = MODELS[name]
+    adapter = model_id if name in ADAPTER_BASE else None
+    if adapter:
+        model_id = MODELS[ADAPTER_BASE[name]][0]
     if backend == "bge":
         enc = BGEVLEncoder(model_id, device, dtype=a.dtype or "float16")
     elif backend == "qwen3":
         lo, hi = image_budget(backend, a)
         enc = Qwen3VLEmbEncoder(model_id, device, dtype=a.dtype or "bfloat16", min_image_tokens=lo,
                                 max_image_tokens=hi, instruction=a.instruction or QWEN3_CIRR_INSTRUCTION,
-                                attn_implementation=a.attn, multi_ref=getattr(a, "multi_ref", None) or "interleave")
+                                attn_implementation=a.attn, multi_ref=getattr(a, "multi_ref", None) or "interleave",
+                                adapter=adapter)
         log(f"pixel budget {enc.min_pixels}-{enc.max_pixels} px; a 2400x1800 image -> {enc.check_tokens} "
             f"visual tokens")
     else:
@@ -477,7 +516,9 @@ def load_encoder(name: str, device: str, a) -> object:
         enc = GMEEncoder(model_id, device, dtype=a.dtype or "bfloat16", min_image_tokens=lo,
                          max_image_tokens=hi, instruction=a.instruction or GME_CIRR_INSTRUCTION,
                          attn_implementation=a.attn)
-    if name in LOCAL_MODELS:  # machine-independent id + a fingerprint of the fine-tuned weights
+    if adapter:  # base model id (shared gallery) + the adapter's name and fingerprint (query side only)
+        enc.settings.update(adapter=name, adapter_weights=weights_fingerprint(adapter, ADAPTER_FILE))
+    elif name in LOCAL_MODELS:  # machine-independent id + a fingerprint of the fine-tuned weights
         enc.settings.update(model_id=name, weights=weights_fingerprint(model_id))
     want = settings_for(name, device, a)
     if enc.settings != want:  # keeps the no-model cache check (settings_for) honest
@@ -487,6 +528,10 @@ def load_encoder(name: str, device: str, a) -> object:
 
 def settings_for(name: str, device: str, a) -> dict:
     """The settings an encoder will report, computed without loading it (cache validity check)."""
+    if name in ADAPTER_BASE:
+        s = settings_for(ADAPTER_BASE[name], device, a)
+        s.update(adapter=name, adapter_weights=weights_fingerprint(MODELS[name][0], ADAPTER_FILE))
+        return s
     model_id, backend, _ = MODELS[name]
     cpu = not device.startswith("cuda")
     if backend == "bge":
@@ -701,6 +746,24 @@ def main(argv=None):
         log(f"smoke: gallery {g.shape} queries {Q.shape} in {time.time() - t:.1f}s, peak {cuda.peak_gib()} GiB; "
             f"norms {np.linalg.norm(g, axis=1).round(3).tolist()}; Q@G^T=\n{np.round(Q @ g.T, 3)}")
         return
+    base_dir = CACHE / cache_tag(ADAPTER_BASE[a.model]) if a.model in ADAPTER_BASE else None
+    if base_dir is not None and not cached_index_ok(idx_path, idx_stats, corpus_ids, isettings):
+        # adapter model: the gallery IS the base model's; reuse (copy) its cache, encoding it there if needed
+        b_idx, b_stats = base_dir / idx_path.name, base_dir / idx_stats.name
+        if not cached_index_ok(b_idx, b_stats, corpus_ids, isettings):
+            from cir.index import build_index
+            get_enc()
+            log(f"encoding the BASE gallery ({len(corpus_ids)} images, adapter disabled) -> {b_idx}")
+            s = build_index(get_store(), enc, b_idx, batch_size=batch)
+            write_json(b_stats, {"model_id": MODELS[ADAPTER_BASE[a.model]][0], "settings": isettings,
+                                 "params": params, "n": s["n"], "seconds": round(s["seconds"], 2),
+                                 "ms_per_image": round(1000 * s["seconds"] / max(s["n"], 1), 2),
+                                 "peak_mem_gb": round(s["peak_mem_gb"], 3), "gpu": gpu_name()})
+        import shutil
+        cdir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(b_idx, idx_path)
+        shutil.copyfile(b_stats, idx_stats)
+        log(f"gallery = base model's cache, copied from {b_idx}")
     if cached_index_ok(idx_path, idx_stats, corpus_ids, isettings):
         log(f"gallery cached: {idx_path}")
         gstats = read_json(idx_stats)

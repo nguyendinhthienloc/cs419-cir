@@ -2,6 +2,7 @@ torch>=2.6
 torchvision
 transformers>=4.57
 accelerate
+peft
 sentencepiece
 protobuf
 pillow
