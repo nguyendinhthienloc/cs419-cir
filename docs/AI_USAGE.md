@@ -10,3 +10,4 @@
 | 2026-12-11 | Claude subagent F | Fine-tunes BGE-VL-base end to end on CIRR train (+extra sets) | scripts/finetune_bgevl.py |
 | 2026-12-11 | Claude subagent G | Sources extra public CIR training data (FashionIQ, LaSCo, MegaPairs subset); multi-set training | scripts/fetch_extra_data.py, embed_train/train_combiner |
 | 2026-12-11 | Claude subagent H | Literature/model survey (≤4B models, newest CIR datasets) | docs/research/cir_landscape_2026.md |
+| 2026-12-12 | Claude subagent K (Opus 5.5) | Bonus: Edit-to-Search demo + re-rank cascade | `demo/engine.py` (lite/full retrieval, negation, multi-image, gallery caches), `demo/app.py` (Gradio UI, multi-turn), `scripts/eval_cascade.py` (uncertainty-gated re-rank sweep), tests (`test_demo_engine.py`, `test_eval_cascade.py`), `demo/README.md`; local smoke run on 200 CIRR val images |

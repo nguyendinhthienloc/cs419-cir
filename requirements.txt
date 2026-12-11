@@ -13,3 +13,5 @@ pyyaml
 qwen-vl-utils
 huggingface_hub
 pytest
+gradio>=5
+matplotlib
