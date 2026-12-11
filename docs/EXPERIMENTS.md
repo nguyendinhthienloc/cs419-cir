@@ -167,3 +167,6 @@ Sources: SigLIP block (caption 1 + instruction 3 + Combiner 5), BGE-VL-large, BG
 
 Total params: Qwen2-VL-2B 2.209B + SigLIP2 1.136B + Combiner 0.035B + BGE-VL-large 0.428B + BGE-VL-base 0.150B = **3.958B ≤ 4B**.
 Submission: `outputs/public-fused-bge/submission.zip` (`scripts/write_fused.py`).
+
+Codabench #1101523 (this fused submission): **0.6796** (was 0.5417). Two points of the aggregate vs local metrics:
+local R@1 37.2 / mAP@10 49.3 → 0.5417; local R@1 51.5 / mAP@10 63.8 → 0.6796. The aggregate tracks R@1/mAP closely.
