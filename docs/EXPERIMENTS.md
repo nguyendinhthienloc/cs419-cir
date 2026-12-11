@@ -237,3 +237,20 @@ Codabench (final blend + re-rank w 0.5): **overall 0.73955, 2nd place**. The ser
 mAP@1/R@1 0.5877, R@5 0.8606, mAP@10 0.7049, R@10 0.9275, R@25 0.9684, R@50 0.9861, mAP@50 0.7081.
 No simple mean of the listed metrics reproduces overall_score exactly, so its formula stays undisclosed.
 History: 0.5417 → 0.6796 → 0.6963 → 0.7396.
+
+## 14. Extra training data for the Combiner (FashionIQ, LaSCo), 2026-12-12
+
+Embedding on the L4 alone: FashionIQ 25,136 images (~40 img/s), LaSCo 81,652 images in 2,298 s (35.5 img/s). The near-duplicate filter (SigLIP2 cos ≥ 0.95 vs CIRR val) dropped 1 LaSCo image and its queries.
+UltraEdit was skipped: streaming ran at only 8 triplets/s. MegaPairs is not used: its HF repo is gated and needs the user to accept the terms.
+
+Combiner head alone (epoch chosen on CIRR train-dev):
+
+| Train sets (sampling weights) | val R@1 | R@5 | R@10 | R@50 | Rsub@1 |
+|---|---|---|---|---|---|
+| CIRR | 43.63 | 74.48 | 84.14 | 96.32 | 69.86 |
+| **CIRR 0.7 + FashionIQ 0.3** | **44.97** | **75.32** | **84.55** | 96.29 | 69.74 |
+| CIRR 0.6 + LaSCo 0.4 | 44.03 | 74.70 | 84.26 | 96.13 | 69.03 |
+| CIRR 0.5 + FIQ 0.2 + LaSCo 0.3 | 43.60 | 74.62 | 84.50 | 96.08 | 68.79 |
+
+In the full blend (same weights), the CIRR+FIQ head scores R@1 56.66 vs 56.92 with the CIRR-only head: the head's gain is absorbed by the fine-tuned BGE-VL terms on CIRR. FashionIQ may still help PinPoint's fashion and home queries, but CIRR val can't show that.
+Next: fine-tune BGE-VL-base on CIRR + FIQ.
