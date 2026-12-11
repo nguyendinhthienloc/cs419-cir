@@ -1,0 +1,23 @@
+# Pipeline settings. Total neural params must stay <= 4B (checked by cir.params).
+split: public            # public = Codabench public inputs (CIRR val)
+vlm:
+  model_id: Qwen/Qwen3-VL-2B-Instruct      # bake-off vs Qwen/Qwen2-VL-2B-Instruct
+  dtype: bfloat16
+  max_new_tokens: 64
+  batch_size: 16
+  max_pixels: 401408        # 512*28*28, caps visual tokens per image
+retriever:
+  model_id: google/siglip2-so400m-patch14-384   # alt: google/siglip-so400m-patch14-384
+  batch_size: 64
+fusion:
+  text_weight: 1.0
+  image_weight: 0.3         # tuned on CIRR val
+  instruction_weight: 0.0   # optional: raw instruction text embedding
+rerank:
+  enabled: true
+  top_k: 20
+  weight: 1.0               # final = z(stage1) + weight * z(rerank)
+  batch_size: 8
+output:
+  k: 50
+  format: csv               # csv (query_index,retrieved_image_id rows) | cirr_json

@@ -1,0 +1,16 @@
+# data & artifacts (live on Google Drive)
+*.zip
+data/images/
+data/hf/
+data/cirr_official/
+cache/
+outputs/
+*.npy
+*.pt
+*.safetensors
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ipynb_checkpoints/
