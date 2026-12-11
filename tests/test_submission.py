@@ -21,7 +21,7 @@ def _write_rows(path, rows, header=("query_index", "retrieved_image_id")):
 
 def test_csv_roundtrip_and_valid(tmp_path):
     ranked = {"cirr:val:q:1": [P + "i1", P + "i2", P + "i1"], "cirr:val:q:2": [P + f"i{j}" for j in range(60)]}
-    path = write_submission(ranked, tmp_path / "sub.csv")
+    path = write_submission(ranked, tmp_path / "sub.csv", fmt="csv")
     lines = path.read_text(encoding="utf-8").splitlines()
     assert lines[0] == "query_index,retrieved_image_id"
     assert lines[1] == f"cirr:val:q:1,{P}i1"
@@ -99,3 +99,18 @@ def test_validator_json_types_and_suffix_case(tmp_path):
     assert "not lists of strings" in text
     path.write_text(json.dumps(["i1"]), encoding="utf-8")
     assert validate_submission(path, QUERIES, CORPUS) == ["cirr_json must be a json object"]
+
+
+def test_codabench_format_roundtrip(tmp_path):
+    import json, zipfile
+    from cir.data import Query
+    from cir.submission import validate_submission, write_submission, read_submission
+    qs = [Query("q1", "t", ["cirr:img:r1"]), Query("q2", "t", ["cirr:img:r2"])]
+    corpus = ["cirr:img:a", "cirr:img:b", "cirr:img:r1", "cirr:img:r2"]
+    p = write_submission({"q1": ["cirr:img:a", "cirr:img:b", "cirr:img:a"], "q2": ["cirr:img:b"]}, tmp_path / "submission.csv")
+    lines = p.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "input_id,image_ids"
+    assert json.loads(next(__import__("csv").reader([lines[1]]))[1]) == ["cirr:img:a", "cirr:img:b"]
+    assert read_submission(p) == {"q1": ["cirr:img:a", "cirr:img:b"], "q2": ["cirr:img:b"]}
+    assert validate_submission(p, qs, corpus) == []
+    assert zipfile.ZipFile(tmp_path / "submission.zip").namelist() == ["submission.csv"]

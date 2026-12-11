@@ -15,7 +15,9 @@ Stages (each loads earlier caches, so they can run in separate invocations):
                                                   -> cache/<vlm>/rerank_<split>_<rerankkey>.jsonl
   eval      metrics vs. ground truth (official val json or gt.csv), if any -> outputs/<run>/metrics.json
   submit    submission file + validation          -> outputs/<run>/submission.csv
-  (<vlmkey> = px<vlm.max_pixels>_tok<vlm.max_new_tokens>_<vlm.dtype>, <rerankkey> = px<rerank.max_pixels>_<vlm.dtype>)
+  (<vlmkey> = px<vlm.max_pixels>_tok<vlm.max_new_tokens>_<vlm.dtype>[_p<vlm.prompt_version>],
+   <rerankkey> = px<rerank.max_pixels>_<vlm.dtype>[_p<rerank.prompt_version>];
+   the _p<version> suffix is added only when the prompt version is not "v1", so v1 paths are unchanged)
 Every invocation also writes outputs/<run>/{efficiency.json, config.json}. Memory is reported in GiB.
 Models load only when a stage needs them; the VLM is loaded once and shared by querygen and rerank.
 """
@@ -210,13 +212,23 @@ def fusion_key(cfg: dict) -> str:
     return f"tw{tw:g}_iw{iw:g}_inw{inw:g}_k{stage1_k(cfg)}"
 
 
+def prompt_version(section: dict) -> str:
+    return str(section.get("prompt_version", "v1") or "v1")
+
+
+def _pv_suffix(pv: str) -> str:
+    return "" if pv == "v1" else f"_p{pv}"  # v1 keeps the original cache paths
+
+
 def vlm_key(cfg: dict) -> str:
     v = cfg["vlm"]
-    return f"px{int(v.get('max_pixels', 401408))}_tok{int(v.get('max_new_tokens', 64))}_{v.get('dtype', 'bfloat16')}"
+    return (f"px{int(v.get('max_pixels', 401408))}_tok{int(v.get('max_new_tokens', 64))}_{v.get('dtype', 'bfloat16')}"
+            + _pv_suffix(prompt_version(v)))
 
 
 def rerank_key(cfg: dict) -> str:
-    return f"px{int(cfg['rerank'].get('max_pixels', RERANK_MAX_PIXELS))}_{cfg['vlm'].get('dtype', 'bfloat16')}"
+    return (f"px{int(cfg['rerank'].get('max_pixels', RERANK_MAX_PIXELS))}_{cfg['vlm'].get('dtype', 'bfloat16')}"
+            + _pv_suffix(prompt_version(cfg["rerank"])))
 
 
 class CachePaths:
@@ -523,7 +535,8 @@ class Pipeline:
             if todo:
                 stats: dict = {}
                 generate_descriptions(vlm, todo, store, p.descriptions, batch_size=int(v.get("batch_size", 16)),
-                                      max_new_tokens=int(v.get("max_new_tokens", 64)), stats=stats)
+                                      max_new_tokens=int(v.get("max_new_tokens", 64)), stats=stats,
+                                      prompt_version=prompt_version(v))
                 if stats.get("n"):
                     info["ms_per_query"] = 1000 * stats["seconds"] / stats["n"]
             info["n_computed"] = len(todo)
@@ -615,7 +628,8 @@ class Pipeline:
             if todo:
                 cands = [s1["results"][q.qid]["ids"][:top_k] for q in todo]
                 stats: dict = {}
-                kw = {"batch_size": int(r.get("batch_size", 8)), "stats": stats}
+                kw = {"batch_size": int(r.get("batch_size", 8)), "stats": stats,
+                      "prompt_version": prompt_version(r)}
                 params = inspect.signature(rerank).parameters
                 if "max_pixels" in params:
                     kw["max_pixels"] = int(r.get("max_pixels", RERANK_MAX_PIXELS))
@@ -711,7 +725,7 @@ class Pipeline:
     def run_submit(self):
         from cir.submission import validate_submission, write_submission
         o = self.cfg["output"]
-        fmt, k = o.get("format", "csv"), int(o.get("k", 50))
+        fmt, k = o.get("format", "codabench"), int(o.get("k", 50))
         final, _, _ = self.rankings()
         path = self.run_dir / ("submission.json" if fmt == "cirr_json" else "submission.csv")
         write_submission(final, path, fmt=fmt, k=k)

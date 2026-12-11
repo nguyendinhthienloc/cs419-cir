@@ -1,6 +1,12 @@
 """Submission writer and validator.
 
-csv (default, mirrors data/codabench/train-data/gt.csv):
+codabench (default; the CS419 Codabench spec, from the project slides): UTF-8 submission.csv,
+    header `input_id,image_ids`, one row per query, image_ids = a JSON list of 0-50 gallery ids,
+    best first ([] = empty ranking). Uploaded as a ZIP with submission.csv at its root (written alongside).
+    input_id,image_ids
+    cirr:val:q:12060,"[""cirr:img:dev-1028-1-img1"", ""cirr:img:dev-430-3-img0"", ...]"
+
+csv (legacy, mirrors data/codabench/train-data/gt.csv):
     query_index,retrieved_image_id
     cirr:val:q:12060,cirr:img:dev-1028-1-img1      <- rank 1
     cirr:val:q:12060,cirr:img:dev-430-3-img0       <- rank 2
@@ -18,6 +24,7 @@ from typing import Iterable
 from cir.data import IMG_PREFIX
 
 HEADER = ["query_index", "retrieved_image_id"]
+CODABENCH_HEADER = ["input_id", "image_ids"]
 MAX_K = 50
 
 
@@ -38,13 +45,23 @@ def _strip(img_id: str) -> str:
     return img_id[len(IMG_PREFIX):] if img_id.startswith(IMG_PREFIX) else img_id
 
 
-def write_submission(ranked: dict[str, list[str]], path: str | Path, fmt: str = "csv", k: int = 50) -> Path:
-    """Write the top-k (deduplicated, rank order) per query. k is clamped to 1..50."""
+def write_submission(ranked: dict[str, list[str]], path: str | Path, fmt: str = "codabench", k: int = 50) -> Path:
+    """Write the top-k (deduplicated, rank order) per query. k must be in 1..50.
+    fmt=codabench also writes <path dir>/submission.zip containing the csv as submission.csv."""
     if not 1 <= k <= MAX_K:
         raise ValueError(f"k must be in [1, {MAX_K}], got {k}")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if fmt == "csv":
+    if fmt == "codabench":
+        import zipfile
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(CODABENCH_HEADER)
+            for qid, ids in ranked.items():
+                w.writerow([qid, json.dumps(_dedupe(ids)[:k])])
+        with zipfile.ZipFile(path.parent / "submission.zip", "w", zipfile.ZIP_DEFLATED) as z:
+            z.write(path, "submission.csv")
+    elif fmt == "csv":
         with open(path, "w", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
             w.writerow(HEADER)
@@ -58,7 +75,7 @@ def write_submission(ranked: dict[str, list[str]], path: str | Path, fmt: str = 
         with open(path, "w", encoding="utf-8") as f:
             json.dump(out, f)
     else:
-        raise ValueError(f"unknown submission format {fmt!r} (csv | cirr_json)")
+        raise ValueError(f"unknown submission format {fmt!r} (codabench | csv | cirr_json)")
     return path
 
 
@@ -80,7 +97,17 @@ def read_submission(path: str | Path) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     with open(path, encoding="utf-8", newline="") as f:
         rows = csv.reader(f)
-        next(rows, None)
+        header = next(rows, None)
+        if header == CODABENCH_HEADER:
+            for r in rows:
+                if len(r) == 2:
+                    try:
+                        v = json.loads(r[1])
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(v, list):
+                        out[r[0]] = [str(x) for x in v]
+            return out
         for r in rows:
             if len(r) == 2:
                 out.setdefault(r[0], []).append(r[1])
@@ -104,10 +131,18 @@ def validate_submission(path: str | Path, queries, image_ids: Iterable[str], k: 
         with open(path, encoding="utf-8", newline="") as f:
             rows = list(csv.reader(f))
         header = rows[0] if rows else None
-        if header != HEADER:
-            problems.append(f"bad header {header!r}, expected {HEADER!r}")
+        if header not in (HEADER, CODABENCH_HEADER):
+            problems.append(f"bad header {header!r}, expected {CODABENCH_HEADER!r} or {HEADER!r}")
             return problems
         bad_rows = [n for n, r in enumerate(rows[1:], start=2) if len(r) != 2 or not all(x.strip() for x in r)]
+        if header == CODABENCH_HEADER:
+            def _bad_list(x):
+                try:
+                    v = json.loads(x)
+                except json.JSONDecodeError:
+                    return True
+                return not (isinstance(v, list) and all(isinstance(i, str) for i in v))
+            bad_rows += [n for n, r in enumerate(rows[1:], start=2) if len(r) == 2 and _bad_list(r[1])]
         if bad_rows:
             problems.append(f"{len(bad_rows)} malformed csv rows (blank, empty field or not 2 columns), "
                             f"e.g. line {bad_rows[0]}")

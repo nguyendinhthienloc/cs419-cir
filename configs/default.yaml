@@ -21,4 +21,4 @@ rerank:
   max_pixels: 200704       # smaller images for rerank so top-k can be larger
 output:
   k: 50
-  format: csv               # csv (query_index,retrieved_image_id rows) | cirr_json
+  format: codabench         # codabench (input_id,image_ids JSON list + submission.zip) | csv | cirr_json
