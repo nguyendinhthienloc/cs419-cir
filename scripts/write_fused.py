@@ -21,7 +21,7 @@ queries = load_queries(CODABENCH / SPLIT_DIRS[split] / 'queries.csv')
 corpus_ids = [i for i, _ in load_image_index(CODABENCH / SPLIT_DIRS[split] / 'images.csv')]
 pos = {c: j for j, c in enumerate(corpus_ids)}
 W = dict(siglip=(1, 0, 3, 5), w=(1.0, 0.75, 1.0))
-sources = [SigLIPBase(cfg, split, corpus_ids, W['siglip'], device=_device()),
+sources = [SigLIPBase(cfg, split, corpus_ids, W['siglip'], device='cuda' if __import__('torch').cuda.is_available() else 'cpu'),
            Extra('bge-vl-large', split, corpus_ids), Extra('bge-vl-base', split, corpus_ids)]
 assert all(all(s.has(q) for s in sources) for q in queries)
 ranked, scores = {}, {}

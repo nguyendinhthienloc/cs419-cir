@@ -211,3 +211,24 @@ Too much weight on the re-ranker hurts. The weight was chosen on public val.
 R@1 **55.35**, R@5 85.24, R@10 91.75, R@50 98.33, mAP@10 67.81, Rsub@1 78.81 (before re-ranking), against 51.54 with the zero-shot base.
 
 Codabench #1101896 (fused + VLM re-rank top-20, w 0.75; local R@1 53.98 / mAP@10 65.68): **0.6963** (from 0.6796).
+
+## 13. BGE-VL-large fine-tuned, final blend + re-rank (2026-12-11/12)
+
+BGE-VL-large fine-tuned on CIRR train (text tower + last 4 vision blocks, 175M trainable; batch 128, grad-ckpt; 3 epochs, ~17 min/epoch on a shared L4):
+val R@1 42.72 → **52.12**, R@5 82.73, R@10 90.41, mAP@10 65.11 (epoch 3, chosen on train-dev).
+
+Blend: SigLIP block (caption 1, instr 3, Combiner 5) + 1.25·BGE-VL-large-ft + 1.25·BGE-VL-base-ft (params still 3.958B):
+R@1 56.92, R@5 85.46, R@10 92.39, mAP@10 69.02.
+
+VLM re-rank of the top 20 (new pairs scored in ~40 min):
+
+| weight | R@1 | R@5 | R@10 | mAP@10 | Rsub@1 |
+|---|---|---|---|---|---|
+| 0 | 56.92 | 85.46 | 92.39 | 69.02 | 79.05 |
+| 0.25 | 58.45 | 86.34 | 92.68 | 70.27 | 80.99 |
+| **0.5** | **58.77** | 86.06 | **92.75** | **70.49** | **81.56** |
+| 1.0 | 57.67 | 85.36 | 92.30 | 69.39 | 81.20 |
+
+The optimal re-rank weight dropped from 0.75 to 0.5 as stage 1 got stronger.
+Submission: outputs/public-fused-ft-rr20-w0.5.
+The first extra-data embedding attempt (FashionIQ + LaSCo) hit CUDA OOM while sharing the GPU with the large fine-tune; it is to be rerun alone.
