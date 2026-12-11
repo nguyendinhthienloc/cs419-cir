@@ -20,10 +20,13 @@ def _unit(x: np.ndarray) -> np.ndarray:
 
 def fuse_scores(text_emb: np.ndarray, ref_emb: np.ndarray, corpus_emb: np.ndarray,
                 text_weight=1.0, image_weight=0.3,
-                instr_emb: np.ndarray | None = None, instr_weight=0.0) -> np.ndarray:
-    """[Q, N] = text_weight*cos(text, corpus) + image_weight*cos(ref, corpus) + instr_weight*cos(instr, corpus).
+                instr_emb: np.ndarray | None = None, instr_weight=0.0,
+                comb_emb: np.ndarray | None = None, comb_weight=0.0) -> np.ndarray:
+    """[Q, N] = text_weight*cos(text, corpus) + image_weight*cos(ref, corpus) + instr_weight*cos(instr, corpus)
+               + comb_weight*cos(comb, corpus).
 
-    text/ref/instr rows are re-normalised (the mean of two reference embeddings has norm < 1).
+    comb_emb is the trained Combiner's query embedding (cir.combiner); ignored when None or comb_weight == 0.
+    text/ref/instr/comb rows are re-normalised (the mean of two reference embeddings has norm < 1).
     For a large corpus use retrieve_chunked, which never builds the full [Q, N] matrix.
     """
     corpus_t = _f32(corpus_emb).T
@@ -32,6 +35,8 @@ def fuse_scores(text_emb: np.ndarray, ref_emb: np.ndarray, corpus_emb: np.ndarra
         scores += image_weight * (_unit(ref_emb) @ corpus_t)
     if instr_emb is not None and instr_weight:
         scores += instr_weight * (_unit(instr_emb) @ corpus_t)
+    if comb_emb is not None and comb_weight:
+        scores += comb_weight * (_unit(comb_emb) @ corpus_t)
     return scores
 
 
@@ -83,17 +88,21 @@ def retrieve_chunked(text_emb: np.ndarray, ref_emb: np.ndarray, corpus_emb: np.n
     """fuse_scores + mask_references + topk over chunks of queries, so the full [Q, N] matrix is never built.
 
     This is the main stage-1 path. `weights` are passed to fuse_scores (text_weight, image_weight,
-    instr_emb, instr_weight); instr_emb, if given, is sliced per chunk like text_emb.
+    instr_emb, instr_weight, comb_emb, comb_weight); instr_emb and comb_emb, if given, are sliced per chunk
+    like text_emb.
     mask_refs=False keeps reference images rankable (disables the CIRR self-mask).
     """
+    weights = dict(weights)
     instr_emb = weights.pop("instr_emb", None)
+    comb_emb = weights.pop("comb_emb", None)
     corpus = _f32(corpus_emb)
     all_ids: list[list[str]] = []
     all_scores = []
     for s in range(0, len(queries), chunk):
         e = s + chunk
         sc = fuse_scores(text_emb[s:e], ref_emb[s:e], corpus,
-                         instr_emb=None if instr_emb is None else instr_emb[s:e], **weights)
+                         instr_emb=None if instr_emb is None else instr_emb[s:e],
+                         comb_emb=None if comb_emb is None else comb_emb[s:e], **weights)
         mask_references(sc, queries[s:e], corpus_ids, enabled=mask_refs)
         ids, top = topk(sc, corpus_ids, k)
         all_ids.extend(ids)

@@ -13,6 +13,10 @@ fusion:
   text_weight: 1.0
   image_weight: 0.3         # tuned on CIRR val
   instruction_weight: 0.0   # optional: raw instruction text embedding
+combiner:                 # trained CLIP4Cir-style head on frozen SigLIP2 (ref emb + instruction emb), CIRR train only
+  enabled: false
+  weight: 1.0               # adds weight * cos(Combiner(ref, instr), img) to the fused stage-1 score
+  ckpt: null                # null -> $CIR_ROOT/cache/combiner/<retriever>/combiner.pt (relative paths under $CIR_ROOT)
 rerank:
   enabled: true
   top_k: 20

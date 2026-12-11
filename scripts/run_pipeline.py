@@ -15,7 +15,9 @@ Stages (each loads earlier caches, so they can run in separate invocations):
                                                   -> cache/<vlm>/rerank_<split>_<rerankkey>.jsonl
   eval      metrics vs. ground truth (official val json or gt.csv), if any -> outputs/<run>/metrics.json
   submit    submission file + validation          -> outputs/<run>/submission.csv
-  (<vlmkey> = px<vlm.max_pixels>_tok<vlm.max_new_tokens>_<vlm.dtype>[_p<vlm.prompt_version>],
+  (<fusion> = tw<..>_iw<..>_inw<..>_k<..>[_cw<combiner.weight>_c<checkpoint sha1[:10]>] (suffix only when
+   combiner.enabled; the trained Combiner adds combiner.weight * cos(Combiner(ref, instruction), img)),
+   <vlmkey> = px<vlm.max_pixels>_tok<vlm.max_new_tokens>_<vlm.dtype>[_p<vlm.prompt_version>],
    <rerankkey> = px<rerank.max_pixels>_<vlm.dtype>[_p<rerank.prompt_version>];
    the _p<version> suffix is added only when the prompt version is not "v1", so v1 paths are unchanged)
 Every invocation also writes outputs/<run>/{efficiency.json, config.json}. Memory is reported in GiB.
@@ -209,7 +211,59 @@ def fusion_weights(cfg: dict) -> tuple[float, float, float]:
 
 def fusion_key(cfg: dict) -> str:
     tw, iw, inw = fusion_weights(cfg)
-    return f"tw{tw:g}_iw{iw:g}_inw{inw:g}_k{stage1_k(cfg)}"
+    key = f"tw{tw:g}_iw{iw:g}_inw{inw:g}_k{stage1_k(cfg)}"
+    cw, ck = combiner_settings(cfg)
+    if cw:  # a new checkpoint (different bytes) gets a new stage-1 cache file
+        key += f"_cw{cw:g}_c{file_hash(ck)}"
+    return key
+
+
+# ----------------------------------------------------------------------------- trained combiner head
+
+def combiner_ckpt(cfg: dict) -> Path:
+    """combiner.ckpt (relative paths are under $CIR_ROOT), else cache/combiner/<retriever>/combiner.pt."""
+    ck = (cfg.get("combiner") or {}).get("ckpt")
+    if ck:
+        ck = Path(ck)
+        return ck if ck.is_absolute() else ROOT / ck
+    return CACHE / "combiner" / tag(cfg["retriever"]["model_id"]) / "combiner.pt"
+
+
+def combiner_settings(cfg: dict) -> tuple[float, Path | None]:
+    """(combiner.weight, checkpoint path), or (0.0, None) when the combiner is disabled or has weight 0."""
+    c = cfg.get("combiner") or {}
+    w = float(c.get("weight", 1.0)) if c.get("enabled", False) else 0.0
+    return (w, combiner_ckpt(cfg)) if w else (0.0, None)
+
+
+_HASHES: dict[tuple, str] = {}
+
+
+def file_hash(path: Path) -> str:
+    """sha1[:10] of a file's bytes ("missing" if absent); memoised on (path, size, mtime)."""
+    path = Path(path)
+    if not path.exists():
+        return "missing"
+    st = path.stat()
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key not in _HASHES:
+        h = hashlib.sha1()
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        _HASHES[key] = h.hexdigest()[:10]
+    return _HASHES[key]
+
+
+def combiner_queries(ckpt: Path, R: np.ndarray, I: np.ndarray, device: str = "cpu", model=None) -> np.ndarray:
+    """Unit-norm Combiner query embeddings [Q, D] from reference-image (R) and instruction (I) embeddings."""
+    if model is None:
+        if not Path(ckpt).exists():
+            raise SystemExit(f"combiner.enabled but no checkpoint at {ckpt}: run scripts/train_combiner.py "
+                             f"or set combiner.ckpt")
+        from cir.combiner import Combiner
+        model = Combiner.load(ckpt, device)
+    return model.encode_queries(R, I)
 
 
 def prompt_version(section: dict) -> str:
@@ -299,7 +353,9 @@ def subset_ranks(T: np.ndarray, R: np.ndarray, corpus: np.ndarray, corpus_ids: l
     members only (never the full [Q, N] matrix)."""
     from cir.retrieve import fuse_scores
     pos = {i: n for n, i in enumerate(corpus_ids)}
+    weights = dict(weights)
     instr = weights.pop("instr_emb", None)
+    comb = weights.pop("comb_emb", None)
     out = {}
     for r, q in enumerate(queries):
         refs = set(q.ref_ids)
@@ -308,7 +364,8 @@ def subset_ranks(T: np.ndarray, R: np.ndarray, corpus: np.ndarray, corpus_ids: l
             out[q.qid] = []
             continue
         sc = fuse_scores(T[r:r + 1], R[r:r + 1], corpus[[pos[m] for m in mem]],
-                         instr_emb=None if instr is None else instr[r:r + 1], **weights)[0]
+                         instr_emb=None if instr is None else instr[r:r + 1],
+                         comb_emb=None if comb is None else comb[r:r + 1], **weights)[0]
         order = np.argsort(-sc, kind="stable")
         out[q.qid] = [mem[i] for i in order]
     return out
@@ -355,7 +412,7 @@ class Pipeline:
         self.run_dir = OUTPUTS / run_name
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.device = device or self._default_device()
-        self._store = self._enc = self._vlm = None
+        self._store = self._enc = self._vlm = self._comb = None
         self._load_seconds = 0.0
         self.eff = read_json(self.run_dir / "efficiency.json", None) or {}
         self.eff.setdefault("stages", {})
@@ -426,13 +483,28 @@ class Pipeline:
             self._record_params("vlm", v["model_id"], self._vlm)
         return self._vlm
 
+    def combiner(self):
+        if self._comb is None:
+            from cir.combiner import Combiner
+            _, ck = combiner_settings(self.cfg)
+            if ck is None or not ck.exists():
+                raise SystemExit(f"combiner.enabled but no checkpoint at {ck}: run scripts/train_combiner.py "
+                                 f"or set combiner.ckpt")
+            t = time.time()
+            self._comb = Combiner.load(ck, self.device)
+            log(f"loaded combiner {ck} ({self._loaded('combiner', t):.1f}s, {self._comb.count_params():,} params)")
+            self.eff["params"]["combiner"] = {"model_id": f"combiner:{file_hash(ck)}", "path": str(ck),
+                                              "n": self._comb.count_params()}
+            assert_budget(count_params(*[x for x in (self._enc, self._vlm, self._comb) if x is not None]))
+        return self._comb
+
     def _record_params(self, role: str, model_id: str, obj):
         n = count_params(obj)
         self.eff["params"][role] = {"model_id": model_id, "n": n}
         known = read_json(self.paths.params, {}) or {}
         known[model_id] = n
         write_json(self.paths.params, known)
-        assert_budget(count_params(*[x for x in (self._enc, self._vlm) if x is not None]))
+        assert_budget(count_params(*[x for x in (self._enc, self._vlm, self._comb) if x is not None]))
 
     def total_params(self) -> dict:
         """Params of every model in the configured pipeline (VLM + retriever), from this run,
@@ -445,6 +517,17 @@ class Pipeline:
             if n is None:
                 n = meta_param_count(mid, role)
             parts[role] = {"model_id": mid, "n": n}
+        cw, ck = combiner_settings(self.cfg)
+        if cw:  # the trained head counts towards the cap too
+            rec = self.eff["params"].get("combiner")
+            n = rec["n"] if rec and rec.get("path") == str(ck) else None
+            if n is None and ck.exists():
+                side = read_json(ck.with_suffix(".json"), {}) or {}
+                n = side.get("params")
+                if n is None:
+                    from cir.combiner import Combiner
+                    n = Combiner.load(ck).count_params()
+            parts["combiner"] = {"model_id": f"combiner:{file_hash(ck)}", "n": n}
         if any(p["n"] is None for p in parts.values()):
             return {"components": parts, "total": None, "cap": CAP, "within_budget": None}
         total = sum(p["n"] for p in parts.values())
@@ -564,6 +647,9 @@ class Pipeline:
             raise SystemExit(f"{len(missing)} queries have no description in {p.descriptions}: run querygen first")
         ids, corpus = load_corpus_index(p.index, self.corpus_ids)
         tw, iw, inw = fusion_weights(self.cfg)
+        cw, ck = combiner_settings(self.cfg)
+        if cw:
+            self.combiner()  # load before timing
         bs = int(self.cfg["retriever"].get("text_batch_size", 128))
         K = stage1_k(self.cfg)
         R_all = ref_embeddings(self.all_queries, ids, corpus)  # index lookups, no model
@@ -572,13 +658,16 @@ class Pipeline:
         with self.stage("retrieve", len(self.queries)) as info:
             t, load0 = time.time(), self._load_seconds
             T, n_new = self._text_emb(p.desc_emb, {q: descs[q] for q in self.qids}, bs)
-            I = None
-            if inw > 0:
+            I = C = None
+            if inw > 0 or cw:  # the combiner needs the instruction embeddings too
                 I, n_new_i = self._text_emb(p.instr_emb, {q.qid: q.text for q in self.queries}, bs)
                 n_new = max(n_new, n_new_i)
             enc_sec = time.time() - t - (self._load_seconds - load0)
             t = time.time()
-            weights = dict(text_weight=tw, image_weight=iw, instr_emb=I, instr_weight=inw)
+            if cw:  # trained head on (mean reference emb, instruction emb); timed with the search
+                C = combiner_queries(ck, R, I, model=self.combiner())
+            weights = dict(text_weight=tw, image_weight=iw, instr_emb=I if inw > 0 else None, instr_weight=inw,
+                           comb_emb=C, comb_weight=cw)
             top_ids, top_sc = retrieve_chunked(T, R, corpus, self.queries, ids, K, chunk=512, **weights)
             search_ms = 1000 * (time.time() - t) / len(self.queries)
             enc_ms = 1000 * enc_sec / n_new if n_new else prev.get("encode_ms_per_query")
@@ -587,16 +676,18 @@ class Pipeline:
                         search_ms_per_query=round(search_ms, 3),
                         ms_per_query=(enc_ms or 0.0) + search_ms)
         # bookkeeping outside the timed block
-        if inw == 0 and self._enc is not None:  # cache instruction embeddings for tune_fusion
+        if I is None and self._enc is not None:  # cache instruction embeddings for tune_fusion
             self._text_emb(p.instr_emb, {q.qid: q.text for q in self.queries}, bs)
         save_emb(p.ref_emb, {q.qid: R_all[i] for i, q in enumerate(self.all_queries)},
                  {q.qid: "|".join(q.ref_ids) for q in self.all_queries})
         s1 = load_stage1(p.stage1)
         fp = {"index": index_fingerprint(p.index), "corpus_n": len(ids)}
+        if cw:
+            fp["combiner"] = file_hash(ck)
         if s1.get("fingerprint") != fp:  # index changed: drop every cached result
             s1["results"], s1["subset_rank"] = {}, {}
-        s1.update({"fingerprint": fp, "fusion": {"text_weight": tw, "image_weight": iw, "instruction_weight": inw},
-                   "k": K})
+        s1.update({"fingerprint": fp, "fusion": {"text_weight": tw, "image_weight": iw, "instruction_weight": inw,
+                                                 "combiner_weight": cw}, "k": K})
         n_short = 0
         for r, q in enumerate(self.queries):
             refs = set(q.ref_ids)
@@ -679,14 +770,17 @@ class Pipeline:
         desc_rows, _ = load_emb(p.desc_emb)
         instr_rows, _ = load_emb(p.instr_emb)
         tw, iw, inw = fusion_weights(self.cfg)
+        cw, ck = combiner_settings(self.cfg)
         qs = [q for q in self.queries if q.qid in set(qids)]
-        if any(q.qid not in desc_rows for q in qs) or (inw > 0 and any(q.qid not in instr_rows for q in qs)):
+        need_i = inw > 0 or cw
+        if any(q.qid not in desc_rows for q in qs) or (need_i and any(q.qid not in instr_rows for q in qs)):
             raise SystemExit("Recall_subset needs cached embeddings for every query: run --stages retrieve first")
         T = np.stack([desc_rows[q.qid] for q in qs]).astype(np.float32)
-        I = np.stack([instr_rows[q.qid] for q in qs]).astype(np.float32) if inw > 0 else None
+        I = np.stack([instr_rows[q.qid] for q in qs]).astype(np.float32) if need_i else None
         R = ref_embeddings(qs, ids, corpus)
+        C = combiner_queries(ck, R, I, model=self.combiner()) if cw else None
         return subset_ranks(T, R, corpus, ids, qs, subsets, text_weight=tw, image_weight=iw,
-                            instr_emb=I, instr_weight=inw)
+                            instr_emb=I if inw > 0 else None, instr_weight=inw, comb_emb=C, comb_weight=cw)
 
     def run_eval(self):
         gt, subsets = load_ground_truth(self.split)
