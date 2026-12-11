@@ -27,30 +27,44 @@ class Query:
 
 
 def _read_csv(path: str | Path) -> list[dict]:
-    with open(path, encoding="utf-8", newline="") as f:
-        return list(csv.DictReader(f))
+    with open(path, encoding="utf-8-sig", newline="") as f:  # tolerate a BOM
+        return [r for r in csv.DictReader(f) if any((v or "").strip() for v in r.values())]
+
+
+def _clean(v) -> str:
+    v = (v or "").strip()
+    return "" if v.lower() in {"", "nan", "none", "null"} else v
 
 
 def load_queries(path: str | Path) -> list[Query]:
     out = []
     for r in _read_csv(path):
-        refs = [r["reference_image_id"]]
-        if r.get("reference_image_id_2"):
-            refs.append(r["reference_image_id_2"])
-        out.append(Query(r["input_id"], r["instruction"], refs))
+        # any column named reference_image_id, reference_image_id_2, _3, ... (PinPoint has multi-image queries)
+        ref_cols = sorted((c for c in r if c and c.startswith("reference_image_id")),
+                          key=lambda c: (len(c), c))
+        refs = [x for x in (_clean(r[c]) for c in ref_cols) if x]
+        out.append(Query(r["input_id"].strip(), r["instruction"].strip(), refs))
     return out
 
 
 def load_image_index(path: str | Path) -> list[tuple[str, str]]:
     """Return [(image_id, relative_location)] in file order."""
-    return [(r["image_id"], r["location"]) for r in _read_csv(path)]
+    seen, out = set(), []
+    for r in _read_csv(path):
+        i = r["image_id"].strip()
+        if i not in seen:
+            seen.add(i)
+            out.append((i, r["location"].strip()))
+    return out
 
 
 def load_gt(path: str | Path) -> dict[str, list[str]]:
     """gt.csv -> {query_id: [positive image ids]} (multiple rows per query allowed)."""
     gt: dict[str, list[str]] = {}
     for r in _read_csv(path):
-        gt.setdefault(r["query_index"], []).append(r["retrieved_image_id"])
+        q, i = r["query_index"].strip(), r["retrieved_image_id"].strip()
+        if i not in gt.setdefault(q, []):
+            gt[q].append(i)
     return gt
 
 
@@ -60,7 +74,8 @@ def load_cirr_official(path: str | Path, split_prefix: str = VAL_Q_PREFIX):
     gt:      {qid: [target image id]}
     subsets: {qid: [image ids in the query's img_set, reference removed]}  (Recall_subset)
     """
-    data = json.load(open(path, encoding="utf-8"))
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
     gt, subsets = {}, {}
     for x in data:
         qid = f"{split_prefix}{x['pairid']}"
@@ -82,13 +97,14 @@ class ImageStore:
         return len(self.ids)
 
     def get(self, image_id: str) -> Image.Image:
-        return self._loader(image_id).convert("RGB")
+        with self._loader(image_id) as im:  # close file handles (110K-image corpora)
+            return im.convert("RGB")
 
     @classmethod
     def from_folder(cls, root: str | Path, images_csv: str | Path) -> "ImageStore":
         root = Path(root)
         index = dict(load_image_index(images_csv))
-        return cls(list(index), lambda i: Image.open(root / index[i]))
+        return cls(list(index), lambda i: Image.open(root / index[i].lstrip("/")))
 
     @classmethod
     def from_parquet(cls, parquet_files: Iterable[str | Path], images_csv: str | Path,
@@ -97,11 +113,14 @@ class ImageStore:
         import pyarrow.parquet as pq
 
         wanted = [i for i, _ in load_image_index(images_csv)]
+        wanted_set = set(wanted)
         blobs: dict[str, bytes] = {}
-        for f in parquet_files:
-            t = pq.read_table(f, columns=[id_col, img_col]).to_pylist()
-            for row in t:
-                blobs[IMG_PREFIX + row[id_col]] = row[img_col]["bytes"]
+        for f in parquet_files:  # stream record batches; keep only images listed in images_csv
+            for batch in pq.ParquetFile(f).iter_batches(batch_size=256, columns=[id_col, img_col]):
+                for rid, img in zip(batch.column(id_col).to_pylist(), batch.column(img_col).to_pylist()):
+                    key = rid if rid.startswith(IMG_PREFIX) else IMG_PREFIX + rid
+                    if key in wanted_set:
+                        blobs[key] = img["bytes"] if isinstance(img, dict) else img
         missing = [i for i in wanted if i not in blobs]
         if missing:
             raise KeyError(f"{len(missing)} images missing from parquet, e.g. {missing[:3]}")

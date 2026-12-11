@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 
 REPO = Path(__file__).resolve().parent.parent
-ROOT = Path(os.environ.get("CIR_ROOT", REPO))
+ROOT = Path(os.environ.get("CIR_ROOT") or REPO)
 
 DATA = ROOT / "data"
 CACHE = ROOT / "cache"
