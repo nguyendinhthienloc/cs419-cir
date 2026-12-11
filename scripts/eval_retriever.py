@@ -1,0 +1,565 @@
+"""Zero-shot evaluation of composed-query embedding models on CIRR val (Codabench public split).
+
+Each model embeds a COMPOSED query (reference image + instruction) and every gallery image into one space;
+the score is the cosine. The embeddings are cached so scripts/fuse_extra.py can add them as score terms
+to the main SigLIP2 fusion.
+
+    python scripts/eval_retriever.py --model bge-vl-base [--limit N] [--batch B] [--device cuda]
+
+Models (all loaded with the NATIVE transformers classes; no remote code runs):
+  bge-vl-base   BAAI/BGE-VL-base   (0.15B, MIT)  CLIP ViT-B/16 trained on MegaPairs (no CIRR data)
+  bge-vl-large  BAAI/BGE-VL-large  (0.43B, MIT)  CLIP ViT-L/14
+      query = normalize(text_features(instruction) + image_features(reference)), gallery = image_features,
+      exactly as the card's remote `encode(images=, text=)` (modeling_MMRet_CLIP.encode_multimodal).
+      The remote code itself fails on transformers 5.x (text position_ids buffer -> IndexError), but the
+      checkpoint is a plain CLIPModel, so transformers.CLIPModel loads it with no missing/unexpected keys.
+  gme-2b        Alibaba-NLP/gme-Qwen2-VL-2B-Instruct (2.21B, Apache-2.0)
+      Re-implements the card's gme_inference.GmeQwen2VL on transformers' Qwen2VLForConditionalGeneration
+      (the card says its remote code breaks on transformers >= 4.52): chat prompt
+      "<|im_start|>system\\n{instruction}<|im_end|>\\n<|im_start|>user\\n<image>{text}<|im_end|>\\n
+      <|im_start|>assistant\\n<|endoftext|>", right padding, image features spliced into the token
+      embeddings, decoder run with plain sequential position ids (as the remote code does: it calls the
+      text decoder directly, so no M-RoPE deltas), last-token pooling, L2 norm. Image budget
+      min/max 256/1280 visual tokens (the card's defaults). Query instruction = the GME paper appendix
+      CIRR instruction; gallery images use the default "You are a helpful assistant." (is_query=False).
+      NOTE: GME's training data includes M-BEIR, which contains CIRR train, so GME is not zero-shot on CIRR.
+
+Queries with 2+ reference images (PinPoint; CIRR has none): one fused embedding per reference image with the
+same instruction, then the mean, re-normalised. Queries with no reference image use a text-only embedding.
+
+Caches (under $CIR_ROOT/cache/<model tag>/, tag = model id with "/" -> "__", as run_pipeline):
+  index_public.npz            {ids: str[N], emb: float16[N, D]}   (cir.index format)
+  index_public.stats.json     {model_id, settings, n, seconds, ms_per_image, peak_mem_gb}
+  cq_emb_public.npy           float32 [Q, D] composed-query embeddings (rows in qid order of the sidecar)
+  cq_emb_public.meta.json     {"qids": [...], "texts": [instruction per qid], "settings": {...}}
+                              (same sidecar as run_pipeline.load_emb, plus "settings")
+Both caches are reused when the settings match; query rows are resumable (only missing/stale qids are encoded).
+
+Outputs: $CIR_ROOT/outputs/zs-<model>[-limitN]/metrics.json, efficiency.json.
+"""
+from __future__ import annotations
+
+import argparse
+import math
+import os
+import sys
+import time
+from pathlib import Path
+
+if os.name == "nt":  # local dev box: keep model weights off the (full) system drive
+    os.environ.setdefault("HF_HOME", str(Path(__file__).resolve().parent.parent / "cache" / "hf"))
+
+import numpy as np  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from run_pipeline import (CODABENCH, DATA, CACHE, OUTPUTS, HF_SPLITS, SPLIT_DIRS, gpu_name,  # noqa: E402
+                          load_emb, load_ground_truth, read_json, tag, write_json)
+from cir.data import ImageStore, Query, load_image_index, load_queries  # noqa: E402
+from cir.metrics import evaluate  # noqa: E402
+from cir.retrieve import mask_references, topk  # noqa: E402
+
+GIB = 1024 ** 3
+GME_CIRR_INSTRUCTION = ("Retrieve a day-to-day image that aligns with the modification instructions "
+                        "of the provided image.")
+GME_DEFAULT_INSTRUCTION = "You are a helpful assistant."
+MODELS = {  # name -> (model id, backend, default batch)
+    "bge-vl-base": ("BAAI/BGE-VL-base", "bge", 64),
+    "bge-vl-large": ("BAAI/BGE-VL-large", "bge", 64),
+    "gme-2b": ("Alibaba-NLP/gme-Qwen2-VL-2B-Instruct", "gme", 8),
+}
+
+
+def log(msg: str):
+    print(f"[eval_retriever] {msg}", flush=True)
+
+
+def _l2(x) -> np.ndarray:
+    x = x.float()
+    x = x / x.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+    return x.cpu().numpy().astype(np.float32)
+
+
+def _feat(out):
+    """get_*_features returns a tensor in transformers 4.x and an output object in 5.x."""
+    import torch
+    if isinstance(out, torch.Tensor):
+        return out
+    pooled = getattr(out, "pooler_output", None)
+    return pooled if pooled is not None else out[0]
+
+
+def _resolve_device(device: str | None) -> str:
+    import torch
+    if device:
+        return "cpu" if device.startswith("cuda") and not torch.cuda.is_available() else device
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
+# ----------------------------------------------------------------------------- encoders
+
+class BGEVLEncoder:
+    """BGE-VL-CLIP (base/large) via transformers.CLIPModel; fused query = norm(text_feat + image_feat)."""
+
+    def __init__(self, model_id: str, device: str, dtype: str = "float16"):
+        import torch
+        from transformers import CLIPModel, CLIPProcessor
+        self.model_id = model_id
+        self.device = torch.device(device)
+        self.dtype = torch.float32 if self.device.type == "cpu" else getattr(torch, dtype)
+        self.processor = CLIPProcessor.from_pretrained(model_id)
+        model, info = CLIPModel.from_pretrained(model_id, dtype=self.dtype, output_loading_info=True)
+        bad = list(info.get("missing_keys", [])) + list(info.get("unexpected_keys", []))
+        if bad:
+            raise RuntimeError(f"{model_id}: checkpoint does not match CLIPModel ({bad[:5]})")
+        self.model = model.to(self.device).eval()
+        self.max_len = int(getattr(self.model.config.text_config, "max_position_embeddings", 77))
+        self.settings = {"model_id": model_id, "fusion": "norm(text+image)", "dtype": str(self.dtype),
+                         "max_text_len": self.max_len}
+
+    @property
+    def dim(self) -> int:
+        return int(self.model.config.projection_dim)
+
+    def num_params(self) -> int:
+        return sum(p.numel() for p in self.model.parameters())
+
+    def _img(self, images):
+        px = self.processor(images=[im.convert("RGB") for im in images], return_tensors="pt")["pixel_values"]
+        return _feat(self.model.get_image_features(pixel_values=px.to(self.device, self.dtype))).float()
+
+    def _txt(self, texts):
+        t = self.processor(text=list(texts), return_tensors="pt", padding=True, truncation=True,
+                           max_length=self.max_len)
+        return _feat(self.model.get_text_features(input_ids=t["input_ids"].to(self.device),
+                                                  attention_mask=t["attention_mask"].to(self.device))).float()
+
+    def encode_images(self, images, batch_size: int = 64) -> np.ndarray:
+        import torch
+        out = []
+        with torch.inference_mode():
+            for i in range(0, len(images), batch_size):
+                out.append(_l2(self._img(images[i:i + batch_size])))
+        return np.concatenate(out) if out else np.zeros((0, self.dim), np.float32)
+
+    def encode_queries(self, images: list, texts: list[str]) -> np.ndarray:
+        """One batch. images[i] may be None (text-only query)."""
+        import torch
+        with torch.inference_mode():
+            emb = self._txt(texts)
+            idx = [i for i, im in enumerate(images) if im is not None]
+            if idx:
+                emb[idx] = emb[idx] + self._img([images[i] for i in idx])
+        return _l2(emb)
+
+
+def _round(x: float, f: int, fn) -> int:
+    return int(fn(x / f) * f)
+
+
+def gme_fetch_resize(image, min_pixels=4 * 28 * 28, max_pixels=16384 * 28 * 28, factor=28):
+    """gme_inference.fetch_image: RGB + smart_resize to multiples of 28 (before the processor's own budget)."""
+    image = image.convert("RGB")
+    w, h = image.size
+    hb, wb = max(factor, _round(h, factor, round)), max(factor, _round(w, factor, round))
+    if hb * wb > max_pixels:
+        beta = math.sqrt(h * w / max_pixels)
+        hb, wb = _round(h / beta, factor, math.floor), _round(w / beta, factor, math.floor)
+    elif hb * wb < min_pixels:
+        beta = math.sqrt(min_pixels / (h * w))
+        hb, wb = _round(h * beta, factor, math.ceil), _round(w * beta, factor, math.ceil)
+    return image if (wb, hb) == (w, h) else image.resize((wb, hb))  # PIL default filter, as the card
+
+
+class GMEEncoder:
+    """gme-Qwen2-VL-2B-Instruct on the native Qwen2-VL classes (see the module docstring)."""
+
+    def __init__(self, model_id: str, device: str, dtype: str = "bfloat16", min_image_tokens: int = 256,
+                 max_image_tokens: int = 1280, max_length: int = 1800, instruction: str = GME_CIRR_INSTRUCTION,
+                 attn_implementation: str = "sdpa"):
+        import torch
+        from transformers import AutoProcessor, Qwen2VLForConditionalGeneration
+        self.model_id = model_id
+        self.device = torch.device(device)
+        self.dtype = torch.float32 if self.device.type == "cpu" else getattr(torch, dtype)
+        self.min_pixels, self.max_pixels = min_image_tokens * 28 * 28, max_image_tokens * 28 * 28
+        # min_pixels/max_pixels kwargs, as the card. (transformers 5.x: a `size=` kwarg or setting
+        # image_processor.size afterwards is ignored by the processor's __call__.)
+        self.processor = AutoProcessor.from_pretrained(model_id, min_pixels=self.min_pixels,
+                                                       max_pixels=self.max_pixels)
+        self.processor.tokenizer.padding_side = "right"
+        self._check_pixel_budget(max_image_tokens)
+        model, info = Qwen2VLForConditionalGeneration.from_pretrained(
+            model_id, dtype=self.dtype, attn_implementation=attn_implementation, output_loading_info=True)
+        missing = [k for k in info.get("missing_keys", []) if "lm_head" not in k]  # lm_head is tied / unused
+        if missing:
+            raise RuntimeError(f"{model_id}: missing weights {missing[:5]}")
+        self.model = model.to(self.device).eval()
+        self.image_token_id = int(self.model.config.image_token_id)
+        self.max_length = max_length
+        self.instruction = instruction
+        self.settings = {"model_id": model_id, "dtype": str(self.dtype), "min_image_tokens": min_image_tokens,
+                         "max_image_tokens": max_image_tokens, "max_length": max_length,
+                         "instruction": instruction, "pooling": "last-token", "positions": "sequential"}
+
+    def _check_pixel_budget(self, max_tokens: int):
+        from PIL import Image
+        big = Image.new("RGB", (2400, 1800))
+        thw = self.processor(text=["<|vision_start|><|image_pad|><|vision_end|>"], images=[big],
+                             return_tensors="pt")["image_grid_thw"][0]
+        n = int(thw.prod()) // 4  # 2x2 spatial merge
+        if n > max_tokens:
+            raise RuntimeError(f"processor ignores max_pixels: {n} visual tokens > {max_tokens}")
+
+    @property
+    def dim(self) -> int:
+        cfg = self.model.config
+        return int(getattr(getattr(cfg, "text_config", cfg), "hidden_size"))
+
+    def num_params(self) -> int:
+        # the encoder never uses lm_head (tied to embed_tokens, so parameters() counts it once)
+        return sum(p.numel() for p in self.model.parameters())
+
+    def _embed(self, texts: list, images: list, instruction: str):
+        import torch
+        msgs, imgs = [], []
+        for t, im in zip(texts, images):
+            s = ""
+            if im is not None:
+                s += "<|vision_start|><|image_pad|><|vision_end|>"
+                imgs.append(gme_fetch_resize(im))
+            if t is not None:
+                s += t
+            msgs.append(f"<|im_start|>system\n{instruction}<|im_end|>\n<|im_start|>user\n{s}<|im_end|>\n"
+                        f"<|im_start|>assistant\n<|endoftext|>")
+        if imgs and len(imgs) != len(msgs):  # the processor needs a consistent batch: split it
+            has = [i for i, im in enumerate(images) if im is not None]
+            no = [i for i, im in enumerate(images) if im is None]
+            out = torch.empty((len(msgs), self.dim))
+            out[has] = self._embed([texts[i] for i in has], [images[i] for i in has], instruction)
+            out[no] = self._embed([texts[i] for i in no], [None] * len(no), instruction)
+            return out
+        enc = self.processor(text=msgs, images=imgs or None, padding=True, truncation=True,
+                             max_length=self.max_length, return_tensors="pt")
+        ids = enc["input_ids"].to(self.device)
+        am = enc["attention_mask"].to(self.device)
+        core = self.model.model  # Qwen2VLModel: .visual + .language_model
+        lm = core.language_model
+        embeds = lm.get_input_embeddings()(ids)
+        if imgs:
+            px = enc["pixel_values"].to(self.device, self.dtype)
+            thw = enc["image_grid_thw"].to(self.device)
+            feats = core.get_image_features(pixel_values=px, image_grid_thw=thw)
+            pooled = feats.pooler_output if hasattr(feats, "pooler_output") else feats
+            img = torch.cat(list(pooled), 0) if isinstance(pooled, (list, tuple)) else pooled
+            mask = ids == self.image_token_id
+            if int(mask.sum()) != img.shape[0]:
+                raise RuntimeError(f"{int(mask.sum())} image tokens vs {img.shape[0]} image features "
+                                   f"(truncated by max_length={self.max_length}?)")
+            embeds = embeds.clone()
+            embeds[mask] = img.to(embeds.dtype)
+        # position_ids=None -> sequential positions, like gme_inference (it calls the decoder directly)
+        hid = lm(inputs_embeds=embeds, attention_mask=am, use_cache=False).last_hidden_state
+        last = am.sum(1) - 1  # right padding: last real token (<|endoftext|>)
+        if bool((am[:, -1] == 1).all()):
+            last = torch.full_like(last, am.shape[1] - 1)
+        e = hid[torch.arange(hid.shape[0], device=hid.device), last].float()
+        return torch.nn.functional.normalize(e, dim=-1).cpu()
+
+    def encode_images(self, images, batch_size: int = 8) -> np.ndarray:
+        import torch
+        out = []
+        with torch.inference_mode():
+            for i in range(0, len(images), batch_size):
+                b = images[i:i + batch_size]
+                out.append(self._embed([None] * len(b), list(b), GME_DEFAULT_INSTRUCTION).numpy())
+        return np.concatenate(out).astype(np.float32) if out else np.zeros((0, self.dim), np.float32)
+
+    def encode_queries(self, images: list, texts: list[str]) -> np.ndarray:
+        import torch
+        with torch.inference_mode():
+            return self._embed(list(texts), list(images), self.instruction).numpy().astype(np.float32)
+
+
+def load_encoder(name: str, device: str, a) -> object:
+    model_id, backend, _ = MODELS[name]
+    if backend == "bge":
+        enc = BGEVLEncoder(model_id, device, dtype=a.dtype or "float16")
+    else:
+        enc = GMEEncoder(model_id, device, dtype=a.dtype or "bfloat16", min_image_tokens=a.min_image_tokens,
+                         max_image_tokens=a.max_image_tokens, instruction=a.instruction or GME_CIRR_INSTRUCTION,
+                         attn_implementation=a.attn)
+    want = settings_for(name, device, a)
+    if enc.settings != want:  # keeps the no-model cache check (settings_for) honest
+        raise RuntimeError(f"encoder settings {enc.settings} != expected {want}")
+    return enc
+
+
+def settings_for(name: str, device: str, a) -> dict:
+    """The settings an encoder will report, computed without loading it (cache validity check)."""
+    model_id, backend, _ = MODELS[name]
+    cpu = not device.startswith("cuda")
+    if backend == "bge":
+        dt = "float32" if cpu else (a.dtype or "float16")
+        return {"model_id": model_id, "fusion": "norm(text+image)", "dtype": f"torch.{dt}", "max_text_len": 77}
+    dt = "float32" if cpu else (a.dtype or "bfloat16")
+    return {"model_id": model_id, "dtype": f"torch.{dt}", "min_image_tokens": a.min_image_tokens,
+            "max_image_tokens": a.max_image_tokens, "max_length": 1800,
+            "instruction": a.instruction or GME_CIRR_INSTRUCTION, "pooling": "last-token",
+            "positions": "sequential"}
+
+
+# ----------------------------------------------------------------------------- caching
+
+class Cuda:
+    """Peak-memory and timing helper that is a no-op on CPU."""
+
+    def __init__(self, device: str):
+        import torch
+        self.torch = torch
+        self.on = device.startswith("cuda") and torch.cuda.is_available()
+
+    def reset(self):
+        if self.on:
+            self.torch.cuda.synchronize()
+            self.torch.cuda.reset_peak_memory_stats()
+
+    def sync(self):
+        if self.on:
+            self.torch.cuda.synchronize()
+
+    def peak_gib(self) -> float | None:
+        return round(self.torch.cuda.max_memory_allocated() / GIB, 3) if self.on else None
+
+
+def index_settings(settings: dict) -> dict:
+    """Settings that change gallery embeddings (the query instruction does not; GME images use the default)."""
+    s = {k: v for k, v in settings.items() if k != "instruction"}
+    if "instruction" in settings:
+        s["gallery_instruction"] = GME_DEFAULT_INSTRUCTION
+    return s
+
+
+def cached_index_ok(path: Path, stats_path: Path, corpus_ids: list[str], settings: dict | None) -> bool:
+    if not path.exists() or not stats_path.exists():
+        return False
+    st = read_json(stats_path, {}) or {}
+    if settings is not None and st.get("settings") != settings:
+        return False
+    with np.load(path, allow_pickle=False) as z:
+        have = set(str(x) for x in z["ids"])
+    return all(i in have for i in corpus_ids)
+
+
+def load_gallery(path: Path, corpus_ids: list[str]) -> np.ndarray:
+    with np.load(path, allow_pickle=False) as z:
+        ids, emb = [str(x) for x in z["ids"]], z["emb"].astype(np.float32)
+    pos = {i: n for n, i in enumerate(ids)}
+    return emb[[pos[i] for i in corpus_ids]]
+
+
+def save_cq(npy: Path, rows: dict[str, np.ndarray], texts: dict[str, str], settings: dict,
+            refs: dict[str, str]):
+    """run_pipeline.save_emb format plus "settings" and "refs" (reference ids per row) in the sidecar."""
+    npy.parent.mkdir(parents=True, exist_ok=True)
+    qids = list(rows)
+    tmp = npy.with_name(npy.stem + ".tmp.npy")
+    np.save(tmp, np.stack([rows[q] for q in qids]).astype(np.float32))
+    os.replace(tmp, npy)
+    write_json(npy.with_suffix(".meta.json"),
+               {"qids": qids, "texts": [texts.get(q, "") for q in qids], "settings": settings,
+                "refs": [refs.get(q, "") for q in qids]}, indent=None)
+
+
+def encode_queries(enc, queries: list[Query], store: ImageStore, batch: int) -> dict[str, np.ndarray]:
+    """{qid: L2 embedding}; one fused embedding per (query, reference) pair, mean over references."""
+    pairs = []  # (query index, image id or None, text)
+    for qi, q in enumerate(queries):
+        for r in (q.ref_ids or [None]):
+            pairs.append((qi, r, q.text))
+    acc = np.zeros((len(queries), enc.dim), np.float32)
+    from tqdm import tqdm
+    for i in tqdm(range(0, len(pairs), batch), desc="queries", unit="batch"):
+        b = pairs[i:i + batch]
+        ims = [store.get(r) if r is not None else None for _, r, _ in b]
+        e = enc.encode_queries(ims, [t for _, _, t in b])
+        for (qi, _, _), row in zip(b, e):
+            acc[qi] += row
+    acc /= np.maximum(np.linalg.norm(acc, axis=1, keepdims=True), 1e-12)
+    return {q.qid: acc[n] for n, q in enumerate(queries)}
+
+
+# ----------------------------------------------------------------------------- scoring
+
+def rank_with_subsets(Q: np.ndarray, G: np.ndarray, queries: list[Query], corpus_ids: list[str],
+                      subsets: dict | None, k: int = 50, chunk: int = 1024) -> dict[str, list[str]]:
+    """Cosine top-k (references masked) + the remaining subset members in score order (for Rsub)."""
+    pos = {c: j for j, c in enumerate(corpus_ids)}
+    ranked = {}
+    for s in range(0, len(queries), chunk):
+        qs = queries[s:s + chunk]
+        S = Q[s:s + chunk] @ G.T
+        mask_references(S, qs, corpus_ids)
+        ids, _ = topk(S, corpus_ids, k)
+        for r, (q, top) in enumerate(zip(qs, ids)):
+            out = list(top)
+            if subsets and q.qid in subsets:
+                seen = set(out)
+                mem = [pos[m] for m in subsets[q.qid] if m in pos and m not in seen]
+                mem.sort(key=lambda j: (-S[r, j], j))
+                out += [corpus_ids[j] for j in mem]
+            ranked[q.qid] = out
+    return ranked
+
+
+# ----------------------------------------------------------------------------- main
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--model", required=True, choices=list(MODELS))
+    ap.add_argument("--split", default="public", choices=["public"])
+    ap.add_argument("--limit", type=int, default=None, help="first N queries (the gallery is always full)")
+    ap.add_argument("--batch", type=int, default=None, help="batch size (default: 64 BGE-VL, 8 GME)")
+    ap.add_argument("--device", default=None)
+    ap.add_argument("--dtype", default=None, help="float16 (BGE default) | bfloat16 (GME default) | float32")
+    ap.add_argument("--instruction", default=None, help="GME query instruction (default: the paper's CIRR one)")
+    ap.add_argument("--min-image-tokens", type=int, default=256, help="GME visual-token budget (card default)")
+    ap.add_argument("--max-image-tokens", type=int, default=1280, help="GME visual-token budget (card default)")
+    ap.add_argument("--attn", default="sdpa", help="GME attn_implementation (sdpa | flash_attention_2 | eager)")
+    ap.add_argument("--max-gallery", type=int, default=None,
+                    help="smoke test only: encode just the first N gallery images (no cache written)")
+    a = ap.parse_args(argv)
+
+    model_id, _, default_batch = MODELS[a.model]
+    batch = a.batch or default_batch
+    device = _resolve_device(a.device)
+    split_dir = CODABENCH / SPLIT_DIRS[a.split]
+    images_csv = split_dir / "images.csv"
+    all_queries = load_queries(split_dir / "queries.csv")
+    queries = all_queries[:a.limit] if a.limit else all_queries
+    corpus_ids = [i for i, _ in load_image_index(images_csv)]
+    gt, subsets = load_ground_truth(a.split)
+    cdir = CACHE / tag(model_id)
+    idx_path, idx_stats = cdir / f"index_{a.split}.npz", cdir / f"index_{a.split}.stats.json"
+    cq_path = cdir / f"cq_emb_{a.split}.npy"
+    run_dir = OUTPUTS / (f"zs-{a.model}" + (f"-limit{a.limit}" if a.limit else ""))
+    eff = read_json(run_dir / "efficiency.json", {}) or {}
+    cuda = Cuda(device)
+
+    store = None
+    def get_store():
+        nonlocal store
+        if store is None:
+            shards = sorted((DATA / "hf" / "cirr_imgs" / "data").glob(f"{HF_SPLITS[a.split]}-*.parquet"))
+            if shards:
+                store = ImageStore.from_parquet(shards, images_csv)
+            elif (DATA / "images").exists():
+                store = ImageStore.from_folder(DATA / "images", images_csv)
+            else:
+                raise SystemExit(f"no images under {DATA / 'hf' / 'cirr_imgs'} (run scripts/fetch_data.py)")
+        return store
+
+    enc, load_s, params = None, None, None
+    def get_enc():
+        nonlocal enc, load_s, params
+        if enc is None:
+            t0 = time.time()
+            enc = load_encoder(a.model, device, a)
+            load_s, params = round(time.time() - t0, 2), enc.num_params()
+            log(f"{model_id} loaded on {device} in {load_s:.1f}s, params={params:,}, dim={enc.dim}")
+        return enc
+
+    # --- gallery ------------------------------------------------------------------------------
+    qsettings = settings_for(a.model, device, a)
+    isettings = index_settings(qsettings)
+    if a.max_gallery:
+        enc = get_enc()  # smoke: just prove it encodes
+        ims = [get_store().get(i) for i in corpus_ids[:a.max_gallery]]
+        cuda.reset()
+        t = time.time()
+        g = enc.encode_images(ims, batch_size=batch)
+        cuda.sync()
+        qs = queries[:a.limit or 2]
+        qe = encode_queries(enc, qs, get_store(), batch)
+        Q = np.stack([qe[q.qid] for q in qs])
+        log(f"smoke: gallery {g.shape} queries {Q.shape} in {time.time() - t:.1f}s, peak {cuda.peak_gib()} GiB; "
+            f"norms {np.linalg.norm(g, axis=1).round(3).tolist()}; Q@G^T=\n{np.round(Q @ g.T, 3)}")
+        return
+    if cached_index_ok(idx_path, idx_stats, corpus_ids, isettings):
+        log(f"gallery cached: {idx_path}")
+        gstats = read_json(idx_stats)
+    else:
+        from cir.index import build_index
+        get_enc()
+        log(f"encoding gallery ({len(corpus_ids)} images, batch {batch})")
+        cuda.reset()
+        s = build_index(get_store(), enc, idx_path, batch_size=batch)  # store ids == corpus ids
+        gstats = {"model_id": model_id, "settings": isettings, "params": params, "n": s["n"],
+                  "seconds": round(s["seconds"], 2),
+                  "ms_per_image": round(1000 * s["seconds"] / max(s["n"], 1), 2),
+                  "peak_mem_gb": round(s["peak_mem_gb"], 3), "gpu": gpu_name()}
+        write_json(idx_stats, gstats)
+        log(f"gallery: {s['n']} images in {s['seconds']:.1f}s, peak {s['peak_mem_gb']:.2f} GiB")
+    G = load_gallery(idx_path, corpus_ids)
+
+    # --- composed queries ---------------------------------------------------------------------
+    rows, texts = load_emb(cq_path)
+    meta = read_json(cq_path.with_suffix(".meta.json"), {}) or {}
+    if rows and meta.get("settings") != qsettings:
+        log("query cache settings differ: re-encoding every query")
+        rows, texts = {}, {}
+    refs = dict(zip(meta.get("qids", []), meta.get("refs", []))) if rows else {}
+    todo = [q for q in queries if q.qid not in rows or texts.get(q.qid) != q.text
+            or refs.get(q.qid) != "|".join(q.ref_ids)]
+    q_ms = None
+    if todo:
+        log(f"encoding {len(todo)} composed queries (batch {batch})")
+        cuda.reset()
+        t = time.time()
+        new = encode_queries(get_enc(), todo, get_store(), batch)
+        cuda.sync()
+        dt = time.time() - t
+        q_ms = round(1000 * dt / len(todo), 2)
+        q_peak = cuda.peak_gib()
+        for q in todo:
+            rows[q.qid], texts[q.qid], refs[q.qid] = new[q.qid], q.text, "|".join(q.ref_ids)
+        save_cq(cq_path, rows, texts, qsettings, refs)
+        eff["query_encode"] = {"n": len(todo), "seconds": round(dt, 2), "ms_per_query": q_ms,
+                               "peak_mem_gib": q_peak, "batch": batch,
+                               "note": "includes decoding the reference image(s) from parquet"}
+    else:
+        log(f"queries cached: {cq_path}")
+    Q = np.stack([rows[q.qid] for q in queries]).astype(np.float32)
+
+    # --- score + metrics ----------------------------------------------------------------------
+    t = time.time()
+    ranked = rank_with_subsets(Q, G, queries, corpus_ids, subsets, k=50)
+    search_ms = 1000 * (time.time() - t) / max(len(queries), 1)
+    gt_q = {q.qid: gt[q.qid] for q in queries if gt and q.qid in gt}
+    if not gt_q:
+        raise SystemExit("no ground truth for these queries")
+    m = evaluate(ranked, gt_q, {q: subsets[q] for q in gt_q if q in subsets} if subsets else None)
+    m = {k: round(v, 3) for k, v in m.items()}
+    write_json(run_dir / "metrics.json", {"model": a.model, "model_id": model_id, "split": a.split,
+                                          "n_queries": len(gt_q), "zero_shot": m,
+                                          "cache": {"index": str(idx_path), "cq_emb": str(cq_path)}})
+    params = params or gstats.get("params") or eff.get("params")
+    if load_s is not None:
+        eff["model_load_seconds"] = load_s
+    eff.update({"model": a.model, "model_id": model_id, "params": params, "device": device, "gpu": gpu_name(),
+                "mem_unit": "GiB", "settings": qsettings,
+                "gallery_encode": {k: gstats.get(k) for k in ("n", "seconds", "ms_per_image", "peak_mem_gb", "gpu")},
+                "search_ms_per_query": round(search_ms, 3)})
+    eff.setdefault("query_encode", {"note": "cached; no measurement in this process"})
+    peaks = [x for x in (gstats.get("peak_mem_gb"), eff["query_encode"].get("peak_mem_gib")) if x is not None]
+    eff["peak_gpu_mem_gib"] = max(peaks) if peaks else None
+    write_json(run_dir / "efficiency.json", eff)
+    msq = eff["query_encode"].get("ms_per_query")
+    print(f"ZS {a.model} R@1={m['R@1']:.2f} R@5={m['R@5']:.2f} R@10={m['R@10']:.2f} R@50={m['R@50']:.2f} "
+          f"mAP@10={m['mAP@10']:.2f} Rsub@1={m.get('Rsub@1', float('nan')):.2f} params={(params or 0) / 1e9:.3f}B "
+          f"(n={len(gt_q)}, ms/query={msq}, gallery {gstats.get('seconds')}s, "
+          f"peak {eff['peak_gpu_mem_gib']} GiB) -> {run_dir}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
