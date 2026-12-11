@@ -79,3 +79,67 @@ def test_run_grid_picks_the_helpful_model():
 def test_parse_grid():
     assert fx.parse_grid("0:1:0.25") == [0.0, 0.25, 0.5, 0.75, 1.0]
     assert fx.parse_grid("0,0.5,2") == [0.0, 0.5, 2.0]
+
+
+# ----------------------------------------------------------------------------- Combiner term in the SigLIP block
+
+def _fake_with_extra(tmp_path, monkeypatch):
+    """test_combiner's fake CIR_ROOT (tiny Combiner checkpoint included) + ref embeddings, gt and one extra model."""
+    import run_pipeline as rp
+    from tests.test_combiner import _fake_root, _write_csv
+    cfg, ids, queries, corpus, T, I, ck = _fake_root(tmp_path, monkeypatch)
+    for name in ("CODABENCH", "CACHE"):
+        monkeypatch.setattr(fx, name, getattr(rp, name))
+    R = rp.ref_embeddings(queries, ids, corpus)
+    rp.save_emb(rp.CachePaths(cfg, "public").ref_emb, {q.qid: R[k] for k, q in enumerate(queries)}, {})
+    _write_csv(rp.CODABENCH / "public-inputs" / "gt.csv", ["query_index", "retrieved_image_id"],
+               [[q.qid, ids[(k + 1) % len(ids)]] for k, q in enumerate(queries)])
+    rng = np.random.default_rng(3)
+    d = rp.CACHE / rp.tag("fake/extra")
+    d.mkdir(parents=True)
+    G = rng.standard_normal((len(ids), 8)).astype(np.float32)
+    with open(d / "index_public.npz", "wb") as f:
+        np.savez(f, ids=np.array(ids, dtype=str), emb=G.astype(np.float16))
+    rp.save_emb(d / "cq_emb_public.npy", {q.qid: rng.standard_normal(8) for q in queries},
+                {q.qid: q.text for q in queries})
+    return cfg, ids, queries, corpus, T, I, R, ck
+
+
+def test_siglip_block_combiner_term_matches_manual(tmp_path, monkeypatch):
+    from cir.combiner import Combiner
+    cfg, ids, queries, corpus, T, I, R, ck = _fake_with_extra(tmp_path, monkeypatch)
+    qids = [q.qid for q in queries]
+    Tm, Im = np.stack([T[q] for q in qids]), np.stack([I[q] for q in qids])
+    C = Combiner.load(ck).encode_queries(R, Im)
+    base = fx.SigLIPBase(cfg, "public", ids, (1.0, 0.0, 3.0, 5.0))
+    assert base.ckpt == ck and all(base.has(q) for q in queries)
+    want = Tm @ corpus.T + 3.0 * Im @ corpus.T + 5.0 * C @ corpus.T
+    np.testing.assert_allclose(base.scores(qids), want, rtol=1e-4, atol=1e-4)
+    # 3 weights == combiner weight 0, and no checkpoint is loaded
+    plain = fx.SigLIPBase(cfg, "public", ids, (1.0, 0.0, 3.0))
+    assert plain.comb is None
+    np.testing.assert_allclose(plain.scores(qids), Tm @ corpus.T + 3.0 * Im @ corpus.T, rtol=1e-4, atol=1e-4)
+
+
+def test_siglip_weights_parsing():
+    cfg = {"fusion": {"text_weight": 1.0, "image_weight": 0.1, "instruction_weight": 3.25},
+           "combiner": {"enabled": False, "weight": 2.0}, "retriever": {"model_id": "fake/siglip"}}
+    assert fx.siglip_weights(cfg, None, None) == (1.0, 0.1, 3.25, 0.0)
+    assert fx.siglip_weights({**cfg, "combiner": {"enabled": True, "weight": 2.0}}, None, None)[3] == 2.0
+    assert fx.siglip_weights(cfg, "1,0,3", None) == (1.0, 0.0, 3.0, 0.0)
+    assert fx.siglip_weights(cfg, "1,0,3,5", None) == (1.0, 0.0, 3.0, 5.0)
+    assert fx.siglip_weights(cfg, "1,0,3,5", 2.5) == (1.0, 0.0, 3.0, 2.5)
+
+
+def test_main_combiner_flag_equals_fourth_weight(tmp_path, monkeypatch, capsys):
+    _fake_with_extra(tmp_path, monkeypatch)
+    ov = ["--override", "vlm.model_id=fake/vlm", "retriever.model_id=fake/siglip"]
+    common = ["--extra", "fake/extra", "--extra-weights", "0,1", "--top", "0", *ov]
+    fx.main([*common, "--siglip-weights", "1,0,3", "--combiner-weight", "5"])
+    a = capsys.readouterr().out
+    fx.main([*common, "--siglip-weights", "1,0,3,5"])
+    b = capsys.readouterr().out
+    assert "+ 5*combiner" in a and a == b
+    fx.main([*common, "--siglip-weights", "1,0,3"])
+    c = capsys.readouterr().out
+    assert "+ 0*combiner" in c and c.split("single sources")[1] != a.split("single sources")[1]

@@ -4,15 +4,21 @@ Every model lives in its own embedding space, so the models are fused on SCORES,
 
     final[q] = base_w * z(S_siglip[q]) + sum_m w_m * z(S_m[q]),     z(x) = (x - mean(x)) / std(x) per query row
 
-S_siglip = tw*cos(caption, img) + iw*cos(ref, img) + inw*cos(instruction, img) from run_pipeline's caches
-(weights from the config's `fusion` section unless --siglip-weights is given), and S_m = cos(cq_m, img_m) from
+S_siglip = tw*cos(caption, img) + iw*cos(ref, img) + inw*cos(instruction, img) + cw*cos(Combiner(ref, instr), img)
+from run_pipeline's caches, and S_m = cos(cq_m, img_m) from
 scripts/eval_retriever.py's caches (cache/<model tag>/{cq_emb_<split>.npy, index_<split>.npz}). Each query's
 reference images are masked after fusion. The weights w_m are grid-searched on val; the table and the best
 weights are printed. No model is loaded.
 
     python scripts/fuse_extra.py --extra bge-vl-large gme-2b [--extra-weights 0:2:0.25] [--base-weights 1]
         [--config configs/default.yaml] [--override vlm.model_id=Qwen/Qwen2-VL-2B-Instruct ...]
-        [--siglip-weights 1,0.1,3.25] [--limit N] [--no-base] [--top 20]
+        [--siglip-weights 1,0,3[,5]] [--combiner-weight 5] [--limit N] [--no-base] [--top 20]
+
+SigLIP-block weights: --siglip-weights tw,iw,inw[,cw]; without it, the config's fusion.* weights and, if
+combiner.enabled, combiner.weight. --combiner-weight W overrides cw either way (default: as above, else 0).
+The combiner term needs a trained checkpoint (combiner.ckpt, default $CIR_ROOT/cache/combiner/<retriever tag>/
+combiner.pt, see run_pipeline.combiner_ckpt) and the cached reference + instruction SigLIP embeddings; it is part
+of the SigLIP block, i.e. added before that block's per-query z-normalisation.
 
 --extra takes eval_retriever names (bge-vl-base, bge-vl-large, gme-2b) or HF model ids.
 --no-base fuses only the extra models (useful before the main SigLIP2 caches exist).
@@ -31,7 +37,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from run_pipeline import (CACHE, CODABENCH, REPO, SPLIT_DIRS, apply_overrides, load_emb,  # noqa: E402
-                          load_ground_truth, read_descriptions, tag)
+                          combiner_ckpt, combiner_settings, load_ground_truth, read_descriptions, tag)
 from cir.config import load_config  # noqa: E402
 from cir.data import Query, load_image_index, load_queries  # noqa: E402
 from cir.metrics import evaluate, selection_score  # noqa: E402
@@ -109,15 +115,15 @@ def parse_grid(spec: str) -> list[float]:
 
 
 def load_npz(path: Path, corpus_ids: list[str]) -> np.ndarray:
-    """Index npz {ids, emb} -> float32 [N, D] ordered like corpus_ids, rows L2-normalised."""
+    """Index npz {ids, emb} -> float32 [N, D] ordered like corpus_ids. Rows were saved L2-normalised and are used
+    as stored (float16 round trip, like run_pipeline.load_corpus_index)."""
     with np.load(path, allow_pickle=False) as z:
         ids, emb = [str(x) for x in z["ids"]], z["emb"].astype(np.float32)
     p = {i: n for n, i in enumerate(ids)}
     missing = [i for i in corpus_ids if i not in p]
     if missing:
         raise SystemExit(f"{path} lacks {len(missing)} corpus images (e.g. {missing[:2]})")
-    emb = emb[[p[i] for i in corpus_ids]]
-    return emb / np.maximum(np.linalg.norm(emb, axis=1, keepdims=True), 1e-12)
+    return emb[[p[i] for i in corpus_ids]]
 
 
 def unit(x: np.ndarray) -> np.ndarray:
@@ -145,16 +151,26 @@ class Extra:
 
 
 class SigLIPBase:
-    """run_pipeline's cached SigLIP2 terms (caption, reference image, instruction) and its image index."""
+    """run_pipeline's cached SigLIP2 terms (caption, reference image, instruction, optional trained Combiner on
+    reference + instruction) and its image index. weights = (tw, iw, inw) or (tw, iw, inw, cw)."""
 
-    def __init__(self, cfg: dict, split: str, corpus_ids: list[str], weights: tuple[float, float, float]):
+    def __init__(self, cfg: dict, split: str, corpus_ids: list[str], weights: tuple, device: str = "cpu"):
         from run_pipeline import CachePaths
         p = CachePaths(cfg, split)
         if not p.index.exists():
             raise SystemExit(f"missing SigLIP index {p.index}: run run_pipeline --stages index,retrieve "
                              f"(or pass --no-base)")
         self.paths = p
-        self.tw, self.iw, self.inw = weights
+        self.tw, self.iw, self.inw = weights[:3]
+        self.cw = float(weights[3]) if len(weights) > 3 else 0.0
+        self.comb, self.ckpt = None, None
+        if self.cw:
+            self.ckpt = combiner_ckpt(cfg)
+            if not self.ckpt.exists():
+                raise SystemExit(f"combiner weight {self.cw:g} but no checkpoint at {self.ckpt} "
+                                 f"(run scripts/train_combiner.py or set combiner.ckpt)")
+            from cir.combiner import Combiner
+            self.comb = Combiner.load(self.ckpt, device)
         self.C = load_npz(p.index, corpus_ids)
         descs = read_descriptions(p.descriptions)
         self.desc, dtxt = load_emb(p.desc_emb)
@@ -163,18 +179,28 @@ class SigLIPBase:
         self.instr, self.itxt = load_emb(p.instr_emb)
         if self.tw and not self.desc_ok:
             raise SystemExit(f"no current caption embeddings in {p.desc_emb} (check --override vlm.model_id)")
-        if self.inw and not self.instr:
-            raise SystemExit(f"instruction weight {self.inw} but no {p.instr_emb}")
+        if (self.inw or self.cw) and not self.instr:
+            raise SystemExit(f"instruction/combiner weight but no {p.instr_emb}")
+        if self.cw and not self.ref:
+            raise SystemExit(f"combiner weight but no {p.ref_emb}")
+
+    def _instr_ok(self, q: Query) -> bool:
+        return q.qid in self.instr and self.itxt.get(q.qid) == q.text
 
     def has(self, q: Query) -> bool:
         return ((not self.tw or q.qid in self.desc_ok) and (not self.iw or q.qid in self.ref)
-                and (not self.inw or (q.qid in self.instr and self.itxt.get(q.qid) == q.text)))
+                and (not self.inw or self._instr_ok(q))
+                and (not self.cw or (q.qid in self.ref and self._instr_ok(q))))
 
     def scores(self, qids: list[str]) -> np.ndarray:
         S = np.zeros((len(qids), self.C.shape[0]), np.float32)
         for w, src in ((self.tw, self.desc), (self.iw, self.ref), (self.inw, self.instr)):
             if w:
                 S += w * (unit(np.stack([src[q] for q in qids])) @ self.C.T)
+        if self.cw:  # Combiner(ref, instr) query, as run_pipeline.combiner_queries
+            R = np.stack([self.ref[q] for q in qids]).astype(np.float32)
+            I = np.stack([self.instr[q] for q in qids]).astype(np.float32)
+            S += self.cw * (unit(self.comb.encode_queries(R, I)) @ self.C.T)
         return S
 
 
@@ -203,13 +229,39 @@ def run_grid(sources: list, combos: list[tuple], queries: list[Query], corpus_id
     return out
 
 
+def siglip_weights(cfg: dict, spec: str | None, combiner_weight: float | None) -> tuple:
+    """(tw, iw, inw, cw) from --siglip-weights tw,iw,inw[,cw], else the config; --combiner-weight overrides cw."""
+    if spec:
+        sw = tuple(float(x) for x in spec.split(","))
+        if len(sw) not in (3, 4):
+            raise SystemExit("--siglip-weights needs tw,iw,inw or tw,iw,inw,cw")
+        sw = sw + (0.0,) * (4 - len(sw))
+    else:
+        f = cfg.get("fusion", {})
+        sw = (float(f.get("text_weight", 1.0)), float(f.get("image_weight", 0.0)),
+              float(f.get("instruction_weight", 0.0)), combiner_settings(cfg)[0])
+    if combiner_weight is not None:
+        sw = sw[:3] + (float(combiner_weight),)
+    return sw
+
+
+def _device() -> str:
+    try:
+        import torch
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    except ImportError:
+        return "cpu"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--extra", nargs="+", required=True, help="eval_retriever model names or HF ids")
     ap.add_argument("--extra-weights", default="0:2:0.25", help="grid per extra model: lo:hi:step or a,b,c")
     ap.add_argument("--base-weights", default="1", help="grid for the SigLIP2 term (default 1)")
     ap.add_argument("--siglip-weights", default=None,
-                    help="tw,iw,inw inside the SigLIP2 term (default: config fusion.* weights)")
+                    help="tw,iw,inw[,cw] inside the SigLIP2 term (default: config fusion.* + combiner.weight)")
+    ap.add_argument("--combiner-weight", type=float, default=None,
+                    help="fixed weight of cos(Combiner(ref, instr), img) inside the SigLIP2 term (overrides cw)")
     ap.add_argument("--no-base", action="store_true", help="fuse only the extra models")
     ap.add_argument("--config", default=str(REPO / "configs" / "default.yaml"))
     ap.add_argument("--override", nargs="+", action="append", default=[], metavar="KEY=VALUE")
@@ -228,16 +280,12 @@ def main(argv=None):
 
     sources, names = [], []
     if not a.no_base:
-        f = cfg.get("fusion", {})
-        sw = (tuple(map(float, a.siglip_weights.split(","))) if a.siglip_weights else
-              (float(f.get("text_weight", 1.0)), float(f.get("image_weight", 0.0)),
-               float(f.get("instruction_weight", 0.0))))
-        if len(sw) != 3:
-            raise SystemExit("--siglip-weights needs tw,iw,inw")
-        sources.append(SigLIPBase(cfg, split, corpus_ids, sw))
+        sw = siglip_weights(cfg, a.siglip_weights, a.combiner_weight)
+        sources.append(SigLIPBase(cfg, split, corpus_ids, sw, device=_device()))
         names.append("siglip")
-        print(f"siglip term: {sw[0]:g}*caption + {sw[1]:g}*ref + {sw[2]:g}*instruction "
-              f"({sources[0].paths.desc_emb.parent.name})")
+        print(f"siglip term: {sw[0]:g}*caption + {sw[1]:g}*ref + {sw[2]:g}*instruction + {sw[3]:g}*combiner "
+              f"({sources[0].paths.desc_emb.parent.name}"
+              + (f"; combiner {sources[0].ckpt}" if sw[3] else "") + ")")
     for e in a.extra:
         sources.append(Extra(e, split, corpus_ids))
         names.append(e)
