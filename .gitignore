@@ -3,6 +3,7 @@
 data/images/
 data/hf/
 data/cirr_official/
+data/extra/
 cache/
 outputs/
 *.npy

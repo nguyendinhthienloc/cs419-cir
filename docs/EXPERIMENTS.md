@@ -170,3 +170,16 @@ Submission: `outputs/public-fused-bge/submission.zip` (`scripts/write_fused.py`)
 
 Codabench #1101523 (this fused submission): **0.6796** (was 0.5417). Two points of the aggregate vs local metrics:
 local R@1 37.2 / mAP@10 49.3 → 0.5417; local R@1 51.5 / mAP@10 63.8 → 0.6796. The aggregate tracks R@1/mAP closely.
+
+## 11. Extra Combiner training data (Agent G, 2026-12-11)
+
+`scripts/fetch_extra_data.py` writes each set in the CIRR train CSV format under `data/extra/<name>/`. `embed_train.py` and `train_combiner.py` take `--train-sets cirr fiq lasco megapairs ultraedit`. Each training step samples one set (`--set-weights`) and uses only that set's gallery as InfoNCE negatives. The train-dev split is always the same 5% of CIRR train. Images in an extra set with SigLIP cosine ≥ 0.95 to any CIRR val image are dropped (`--near-dup-thresh`).
+
+| Set | Train triplets | Images | Source | License | CIRR-val overlap |
+|---|---|---|---|---|---|
+| FashionIQ train | 17,977 (dedup; captions joined "c1 and c2") | 25,136 (all present in the mirror) | HF `NeuralSurvivor/FashionIQAndShoe` zip, 658 MB | annotations CDLA; Amazon images, research use | none (product photos) |
+| LaSCo train | 359,077 (dedup) | 81,652 COCO train2014 | GitHub json (75 MB) + COCO zip (13.5 GB) | MIT repo; VQA2/COCO terms | none by source (COCO vs NLVR2); near-dup filter at train time |
+| MegaPairs (subset) | first 100–200K of ~15.2M | ~2 per pair | HF `86Cao/MegaPairs-Standard` (ungated repack of the gated `JUNJIE99/MegaPairs`) | CC-BY-4.0 (original gated, research use) | low (DataComp web crawl); near-dup filter |
+| UltraEdit (filtered) | first 100K passing the filter (~69% pass) | ~2 per triplet | HF `BleachNick/UltraEdit_500k` | CC-BY-4.0 | low (COCO-like sources + generated edits); near-dup filter |
+
+CIRCO has no train split, so it was skipped. MTCIR and Real-CIRR/FIQ are CC-BY-NC, so they were skipped. OmniEdit costs ~2 MB/row, which is too heavy. Smoke test (siglip-base, 300 triplets per set, 384 CIRR queries) ran end to end. Results are pending on Colab.
