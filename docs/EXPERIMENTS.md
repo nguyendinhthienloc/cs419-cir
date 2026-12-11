@@ -78,3 +78,28 @@ Findings:
 - **Reference-image similarity** helps only at a small weight (0.1 relative to text weights of 1 + 3.25) and hurts above ~0.15. CIRR's hard negatives are visually close to the reference, so pulling toward it favours them.
 - Adding the **raw instruction embedding helps a lot**. The generated caption and the instruction complement each other: the caption carries what is kept from the reference, the instruction carries the change. This is like HyDE's finding that combining the hypothetical document with the original query beats either alone.
 - Caveat: tuning is done on the same public split we report on (only 3 scalar weights; checked on the full 4,181 below). The private PinPoint test is untouched.
+
+## 5. Full stage-1 run and first Codabench submissions (2026-12-11)
+
+Qwen2-VL-2B captions + SigLIP2, fusion text 1.0 / image 0.1 / instruction 3.25, no re-ranking, all 4,181 public queries (L4):
+
+| R@1 | R@5 | R@10 | R@25 | R@50 | mAP@10 | mAP@50 | Rsub@1 | Rsub@2 | Rsub@3 |
+|---|---|---|---|---|---|---|---|---|---|
+| 37.19 | 66.20 | 77.35 | 87.16 | 91.75 | 49.34 | 50.10 | 69.17 | 85.55 | 92.75 |
+
+Efficiency (L4, bf16): caption generation 293 ms/query (batch 16, peak 5.6 GiB); SigLIP2 text encoding 3.4 ms/query; search 0.08 ms/query over 2,297 images; offline indexing 79 s.
+
+| Submission | Result | Note |
+|---|---|---|
+| #1101294 | Failed | Scorer: "submission.csv must have exactly these columns in order: input_id, image_ids". We had guessed the format from `gt.csv` (one row per rank). The spec is on slide 10 of the project slides: one row per query, `image_ids` = JSON list, zipped with `submission.csv` at the root. Writer fixed (`fmt: codabench`). |
+| #1101300 | **0.5417** (rank 11/11 on the public board; top 0.7589, most teams 0.70–0.73) | Same ranking as above. The "overall score" aggregate isn't published; it doesn't match simple means of our local metrics (mean R@K 0.719, mean mAP@K 0.469). |
+
+Re-ranking trial (Qwen2-VL yes/no, top-20, 500 queries): about 5.4 s/query on the L4 (0.27 s per pair), more than 6 h for the full set, so too slow as is. Result pending.
+
+## 6. Decision: add a small trained head (2026-12-11)
+
+The leaderboard gap (0.54 vs 0.70–0.76) is far larger than what training-free tweaks typically give. Zero-shot CIR on CIRR plateaus around R@1 35–40, while supervised methods reach 50+. The brief allows training on CIRR train (provided in the Codabench bundle) and other declared public data. Training on PinPoint stays forbidden.
+
+Plan: a CLIP4Cir-style **Combiner** on **frozen** SigLIP2 features (reference image emb + instruction emb → query emb), trained on CIRR train (28,225 triplets) with full-gallery InfoNCE, under 50M params. Its score is blended with the training-free HyDE score. Keeping the training-free branch should protect transfer to PinPoint, whose domain (products, home decor) differs from CIRR's NLVR2 natural images.
+
+Train images: HF `clides/M-BEIR-CIRR-Images` (CIRR train images re-encoded as JPEG by M-BEIR, MIT; same file names as Codabench `train-data/images.csv`). Declared as external data. Model selection uses a held-out 5% of CIRR *train* (split by reference image), not the public val.
