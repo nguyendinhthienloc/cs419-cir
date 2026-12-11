@@ -52,13 +52,16 @@ def recall_frac_at_k(ranked: dict[str, list[str]], gt: dict[str, list[str]], ks=
 
 
 def average_precision_at_k(ranking: list[str], positives: Iterable[str], k: int) -> float:
-    """AP@k = (1 / min(k, |pos|)) * sum_{i<=k} P(i) * rel(i)."""
+    """AP@k = (1 / min(k, |pos|)) * sum_{i<=k} P(i) * rel(i), over the first k positions of `ranking`
+    (duplicates keep their position; a repeated positive has rel = 0)."""
     pos = set(positives)
-    if not pos:
+    if not pos or k <= 0:
         return 0.0
+    seen: set[str] = set()
     hits, total = 0, 0.0
-    for i, img in enumerate(_dedupe(ranking)[:k], start=1):
-        if img in pos:
+    for i, img in enumerate(ranking[:k], start=1):  # slice first: ranks are positions in the submitted list
+        if img in pos and img not in seen:          # a repeated positive is not relevant again
+            seen.add(img)
             hits += 1
             total += hits / i
     return total / min(k, len(pos))

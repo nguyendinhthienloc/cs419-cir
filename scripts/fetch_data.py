@@ -23,16 +23,21 @@ CIRR_URL = "https://raw.githubusercontent.com/Cuberick-Orion/CIRR/cirr_dataset/c
 
 
 def fetch_parquet(splits: list[str], force: bool = False) -> Path:
+    """snapshot_download is resumable and skips complete files, so it is always called: an interrupted
+    multi-shard download is completed, and --force re-downloads."""
     out = DATA / "hf" / "cirr_imgs"
-    todo = [s for s in splits if force or not list((out / "data").glob(f"{s}-*.parquet"))]
-    if not todo:
-        print(f"[fetch] parquet for {splits} already in {out / 'data'}, skipping")
-        return out
     from huggingface_hub import snapshot_download
 
-    print(f"[fetch] downloading {HF_REPO} {todo} -> {out}")
-    snapshot_download(repo_id=HF_REPO, repo_type="dataset", local_dir=str(out),
-                      allow_patterns=[f"data/{s}-*.parquet" for s in todo])
+    have = sorted((out / "data").glob("*.parquet"))
+    print(f"[fetch] syncing {HF_REPO} {splits} -> {out} ({len(have)} shards present)")
+    try:
+        snapshot_download(repo_id=HF_REPO, repo_type="dataset", local_dir=str(out),
+                          allow_patterns=[f"data/{s}-*.parquet" for s in splits], force_download=force)
+    except Exception as e:  # noqa: BLE001 - offline with shards present: keep going
+        if have and not force:
+            print(f"[fetch] warning: could not reach the Hub ({type(e).__name__}); using the local shards")
+        else:
+            raise
     for f in sorted((out / "data").glob("*.parquet")):
         print(f"[fetch]   {f.name}  {f.stat().st_size / 1e6:.1f} MB")
     return out

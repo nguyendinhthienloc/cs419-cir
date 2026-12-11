@@ -79,3 +79,23 @@ def test_cirr_json(tmp_path):
     data["1"] = ["ref1", "i1"]
     path.write_text(json.dumps(data), encoding="utf-8")
     assert any("reference" in p for p in validate_submission(path, QUERIES, CORPUS))
+
+
+def test_validator_catches_malformed_csv_rows(tmp_path):
+    path = tmp_path / "rows.csv"
+    path.write_text("query_index,retrieved_image_id\n"
+                    f"cirr:val:q:1,{P}i1\n"
+                    "\n"                                   # blank line
+                    f"cirr:val:q:2,{P}i2,extra\n"          # 3 columns
+                    f"cirr:val:q:2,{P}i3\n", encoding="utf-8")
+    problems = validate_submission(path, QUERIES, CORPUS)
+    assert any("2 malformed csv rows" in p for p in problems)
+
+
+def test_validator_json_types_and_suffix_case(tmp_path):
+    path = tmp_path / "sub.JSON"
+    path.write_text(json.dumps({"version": "rc2", "metric": "recall", "1": "i1", "2": ["i3"]}), encoding="utf-8")
+    text = "\n".join(validate_submission(path, QUERIES, CORPUS))
+    assert "not lists of strings" in text
+    path.write_text(json.dumps(["i1"]), encoding="utf-8")
+    assert validate_submission(path, QUERIES, CORPUS) == ["cirr_json must be a json object"]

@@ -62,16 +62,28 @@ def write_submission(ranked: dict[str, list[str]], path: str | Path, fmt: str = 
     return path
 
 
+def _is_json(path: Path) -> bool:
+    return path.suffix.lower() == ".json"
+
+
 def read_submission(path: str | Path) -> dict[str, list[str]]:
-    """Read either format back into {qid-or-pairid: [image ids]} (rank order, duplicates kept)."""
+    """Read either format back into {qid-or-pairid: [image ids]} (rank order, duplicates kept).
+    Malformed csv rows (not exactly 2 fields) and non-list json values are skipped; validate_submission reports them."""
     path = Path(path)
-    if path.suffix == ".json":
-        data = json.load(open(path, encoding="utf-8"))
-        return {str(q): list(v) for q, v in data.items() if q not in ("version", "metric")}
+    if _is_json(path):
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return {}
+        return {str(q): list(v) for q, v in data.items()
+                if q not in ("version", "metric") and isinstance(v, list)}
     out: dict[str, list[str]] = {}
     with open(path, encoding="utf-8", newline="") as f:
-        for r in csv.DictReader(f):
-            out.setdefault(r["query_index"], []).append(r["retrieved_image_id"])
+        rows = csv.reader(f)
+        next(rows, None)
+        for r in rows:
+            if len(r) == 2:
+                out.setdefault(r[0], []).append(r[1])
     return out
 
 
@@ -85,19 +97,34 @@ def validate_submission(path: str | Path, queries, image_ids: Iterable[str], k: 
     path = Path(path)
     problems: list[str] = []
     k = min(k, MAX_K)
-    is_json = path.suffix == ".json"
+    is_json = _is_json(path)
     if not path.exists():
         return [f"{path} does not exist"]
     if not is_json:
         with open(path, encoding="utf-8", newline="") as f:
-            header = next(csv.reader(f), None)
+            rows = list(csv.reader(f))
+        header = rows[0] if rows else None
         if header != HEADER:
             problems.append(f"bad header {header!r}, expected {HEADER!r}")
             return problems
+        bad_rows = [n for n, r in enumerate(rows[1:], start=2) if len(r) != 2 or not all(x.strip() for x in r)]
+        if bad_rows:
+            problems.append(f"{len(bad_rows)} malformed csv rows (blank, empty field or not 2 columns), "
+                            f"e.g. line {bad_rows[0]}")
     else:
-        raw = json.load(open(path, encoding="utf-8"))
+        try:
+            with open(path, encoding="utf-8") as f:
+                raw = json.load(f)
+        except json.JSONDecodeError as e:
+            return [f"invalid json: {e}"]
+        if not isinstance(raw, dict):
+            return ["cirr_json must be a json object"]
         if raw.get("version") != "rc2" or raw.get("metric") not in ("recall", "recall_subset"):
             problems.append("cirr_json must carry version='rc2' and metric='recall'|'recall_subset'")
+        bad = [q for q, v in raw.items() if q not in ("version", "metric")
+               and not (isinstance(v, list) and all(isinstance(x, str) for x in v))]
+        if bad:
+            problems.append(f"{len(bad)} json values are not lists of strings, e.g. {bad[:3]}")
 
     sub = read_submission(path)
     corpus = set(image_ids)

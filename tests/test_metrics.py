@@ -43,7 +43,11 @@ def test_map_at_k():
 
 
 def test_duplicates_do_not_inflate_ap():
-    assert average_precision_at_k(["a", "a", "b"], ["a", "b"], 3) == pytest.approx(1.0)
+    # the duplicate occupies rank 2, so "b" is at rank 3: (1/1 + 2/3) / 2
+    assert average_precision_at_k(["a", "a", "b"], ["a", "b"], 3) == pytest.approx((1 + 2 / 3) / 2)
+    # a duplicate cannot push a positive into the top k
+    assert average_precision_at_k(["x", "x", "a"], ["a"], 2) == 0.0
+    assert average_precision_at_k(["a"], ["a"], 0) == 0.0
 
 
 def test_recall_subset():

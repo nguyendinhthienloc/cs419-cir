@@ -5,22 +5,28 @@ r"""End-to-end CIR pipeline CLI.
         [--override fusion.image_weight=0.2 vlm.model_id=Qwen/Qwen2-VL-2B-Instruct]
 
 Stages (each loads earlier caches, so they can run in separate invocations):
-  index     SigLIP image index of the corpus           -> cache/<retriever>/index_<split>.npz
-  querygen  VLM target descriptions (resumable JSONL)  -> cache/<vlm>/descriptions_<split>.jsonl
+  index     SigLIP image index of the corpus      -> cache/<retriever>/index_<split>.npz
+  querygen  VLM target descriptions (resumable)   -> cache/<vlm>/descriptions_<split>_<vlmkey>.jsonl
   retrieve  description/ref/instruction embeddings, fused stage-1 top-k
-                                                       -> cache/<vlm>+<retriever>/desc_emb_*.npy, stage1_*.json
-                                                          cache/<retriever>/ref_emb_*.npy, instr_emb_*.npy
-  rerank    VLM yes/no re-rank of the stage-1 top rerank.top_k -> cache/<vlm>/rerank_<split>.jsonl
+                                                  -> cache/<vlm>+<retriever>/desc_emb_<split>_<vlmkey>.npy,
+                                                     stage1_<split>_<vlmkey>_<fusion>.json
+                                                     cache/<retriever>/ref_emb_<split>.npy, instr_emb_<split>.npy
+  rerank    VLM yes/no re-rank of the stage-1 top rerank.top_k
+                                                  -> cache/<vlm>/rerank_<split>_<rerankkey>.jsonl
   eval      metrics vs. ground truth (official val json or gt.csv), if any -> outputs/<run>/metrics.json
-  submit    submission file + validation               -> outputs/<run>/submission.csv
-Every invocation also writes outputs/<run>/{efficiency.json, config.json}.
+  submit    submission file + validation          -> outputs/<run>/submission.csv
+  (<vlmkey> = px<vlm.max_pixels>_tok<vlm.max_new_tokens>_<vlm.dtype>, <rerankkey> = px<rerank.max_pixels>_<vlm.dtype>)
+Every invocation also writes outputs/<run>/{efficiency.json, config.json}. Memory is reported in GiB.
 Models load only when a stage needs them; the VLM is loaded once and shared by querygen and rerank.
 """
 from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
+import inspect
 import json
+import os
 import sys
 import time
 from contextlib import contextmanager
@@ -39,6 +45,8 @@ STAGES = ["index", "querygen", "retrieve", "rerank", "eval", "submit"]
 SPLIT_DIRS = {"public": "public-inputs", "train": "train-data"}
 HF_SPLITS = {"public": "val", "train": "train"}       # royokong/cirr_imgs parquet shard prefix
 OFFICIAL_SPLITS = {"public": "val", "train": "train"}  # cap.rc2.<split>.json
+RERANK_MAX_PIXELS = 200704                             # 256*28*28
+GIB = 1024 ** 3
 
 
 def log(msg: str):
@@ -70,7 +78,26 @@ def apply_overrides(cfg: dict, items: list[str]) -> dict:
     return cfg
 
 
-# ----------------------------------------------------------------------------- cache helpers
+# ----------------------------------------------------------------------------- file helpers
+
+def read_json(path: Path, default=None):
+    if not Path(path).exists():
+        return default
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def write_json(path: Path, obj, indent: int | None = 1):
+    """Atomic write (temp file + os.replace), safe on Google Drive."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=indent, allow_nan=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
 
 def read_jsonl(path: Path) -> list[dict]:
     rows = []
@@ -94,13 +121,19 @@ def read_descriptions(path: Path) -> dict[str, str]:
 
 def read_rerank(path: Path, model_id: str | None = None) -> dict[str, dict[str, float]]:
     """Re-rank JSONL {"qid","cands","scores","model"} -> {qid: {cand: score}}, rows merged per candidate
-    (cir.rerank appends partial rows when new candidates are scored)."""
+    (cir.rerank appends partial rows when new candidates are scored). Malformed rows are skipped."""
     out: dict[str, dict[str, float]] = {}
     for r in read_jsonl(path):
-        if "qid" not in r or "scores" not in r or (model_id and r.get("model", model_id) != model_id):
+        if not all(k in r for k in ("qid", "cands", "scores")) or len(r["cands"]) != len(r["scores"]):
+            continue
+        if model_id and r.get("model", model_id) != model_id:
             continue
         out.setdefault(r["qid"], {}).update(zip(r["cands"], map(float, r["scores"])))
     return out
+
+
+def text_hash(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
 
 
 def _sidecar(npy: Path) -> Path:
@@ -112,7 +145,7 @@ def load_emb(npy: Path) -> tuple[dict[str, np.ndarray], dict[str, str]]:
     if not npy.exists() or not _sidecar(npy).exists():
         return {}, {}
     emb = np.load(npy)
-    meta = json.load(open(_sidecar(npy), encoding="utf-8"))
+    meta = read_json(_sidecar(npy))
     qids, texts = meta["qids"], meta.get("texts") or [""] * len(meta["qids"])
     return {q: emb[i] for i, q in enumerate(qids)}, dict(zip(qids, texts))
 
@@ -120,13 +153,32 @@ def load_emb(npy: Path) -> tuple[dict[str, np.ndarray], dict[str, str]]:
 def save_emb(npy: Path, rows: dict[str, np.ndarray], texts: dict[str, str]):
     npy.parent.mkdir(parents=True, exist_ok=True)
     qids = list(rows)
-    np.save(npy, np.stack([rows[q] for q in qids]).astype(np.float32))
-    json.dump({"qids": qids, "texts": [texts.get(q, "") for q in qids]},
-              open(_sidecar(npy), "w", encoding="utf-8"))
+    tmp = npy.with_name(npy.stem + ".tmp.npy")
+    np.save(tmp, np.stack([rows[q] for q in qids]).astype(np.float32))
+    os.replace(tmp, npy)
+    write_json(_sidecar(npy), {"qids": qids, "texts": [texts.get(q, "") for q in qids]}, indent=None)
 
 
 def l2n(x: np.ndarray) -> np.ndarray:
     return x / np.maximum(np.linalg.norm(x, axis=-1, keepdims=True), 1e-12)
+
+
+def load_corpus_index(path: Path, corpus_ids: list[str]) -> tuple[list[str], np.ndarray]:
+    """Cached index restricted to (and ordered like) the split's corpus, so ids outside the corpus can
+    never be retrieved."""
+    from cir.index import load_index
+    ids, emb = load_index(path)
+    pos = {i: n for n, i in enumerate(ids)}
+    missing = [i for i in corpus_ids if i not in pos]
+    if missing:
+        raise SystemExit(f"index {path} lacks {len(missing)} corpus images (e.g. {missing[:2]}): rebuild it")
+    rows = [pos[i] for i in corpus_ids]
+    return list(corpus_ids), np.asarray(emb[rows], np.float32)
+
+
+def index_fingerprint(path: Path) -> str:
+    st = Path(path).stat()
+    return f"{st.st_size}-{st.st_mtime_ns}"
 
 
 def ref_embeddings(queries, corpus_ids: list[str], corpus: np.ndarray) -> np.ndarray:
@@ -140,14 +192,31 @@ def ref_embeddings(queries, corpus_ids: list[str], corpus: np.ndarray) -> np.nda
     return l2n(out)
 
 
-def fusion_key(cfg: dict) -> str:
-    f = cfg["fusion"]
-    return (f"tw{float(f.get('text_weight', 1.0)):g}_iw{float(f.get('image_weight', 0.0)):g}"
-            f"_inw{float(f.get('instruction_weight', 0.0)):g}_k{stage1_k(cfg)}")
-
+# ----------------------------------------------------------------------------- cache keys
 
 def stage1_k(cfg: dict) -> int:
     return max(int(cfg["rerank"].get("top_k", 0)), int(cfg["output"].get("k", 50)))
+
+
+def fusion_weights(cfg: dict) -> tuple[float, float, float]:
+    """(text_weight, image_weight, instr_weight); YAML fusion.instruction_weight -> fuse_scores(instr_weight)."""
+    f = cfg["fusion"]
+    return (float(f.get("text_weight", 1.0)), float(f.get("image_weight", 0.0)),
+            float(f.get("instruction_weight", 0.0)))
+
+
+def fusion_key(cfg: dict) -> str:
+    tw, iw, inw = fusion_weights(cfg)
+    return f"tw{tw:g}_iw{iw:g}_inw{inw:g}_k{stage1_k(cfg)}"
+
+
+def vlm_key(cfg: dict) -> str:
+    v = cfg["vlm"]
+    return f"px{int(v.get('max_pixels', 401408))}_tok{int(v.get('max_new_tokens', 64))}_{v.get('dtype', 'bfloat16')}"
+
+
+def rerank_key(cfg: dict) -> str:
+    return f"px{int(cfg['rerank'].get('max_pixels', RERANK_MAX_PIXELS))}_{cfg['vlm'].get('dtype', 'bfloat16')}"
 
 
 class CachePaths:
@@ -158,23 +227,36 @@ class CachePaths:
         self.ret = CACHE / tag(self.ret_id)
         self.vlm = CACHE / tag(self.vlm_id)
         self.pair = CACHE / f"{tag(self.vlm_id)}+{tag(self.ret_id)}"
-        fk = fusion_key(cfg)
+        vk = vlm_key(cfg)
+        # retriever-only caches (index path is stable across VLM settings)
         self.index = self.ret / f"index_{split}.npz"
         self.index_stats = self.ret / f"index_{split}.stats.json"
         self.ref_emb = self.ret / f"ref_emb_{split}.npy"
         self.instr_emb = self.ret / f"instr_emb_{split}.npy"
-        self.descriptions = self.vlm / f"descriptions_{split}.jsonl"
-        self.desc_emb = self.pair / f"desc_emb_{split}.npy"
-        self.stage1 = self.pair / f"stage1_{split}_{fk}.json"
-        # re-rank scores depend only on (query, candidate), so one cache serves every fusion setting
-        self.rerank = self.vlm / f"rerank_{split}.jsonl"
+        # VLM-generation caches, keyed by the settings that change the generated text
+        self.descriptions = self.vlm / f"descriptions_{split}_{vk}.jsonl"
+        self.desc_emb = self.pair / f"desc_emb_{split}_{vk}.npy"
+        self.stage1 = self.pair / f"stage1_{split}_{vk}_{fusion_key(cfg)}.json"
+        # re-rank scores depend on (query, candidate, image size, dtype), not on the fusion weights
+        self.rerank = self.vlm / f"rerank_{split}_{rerank_key(cfg)}.jsonl"
         self.params = CACHE / "params.json"
 
 
+# ----------------------------------------------------------------------------- stage-1 helpers
+
 def load_stage1(path: Path) -> dict:
-    if not path.exists():
-        return {"results": {}, "subset_rank": {}}
-    return json.load(open(path, encoding="utf-8"))
+    s1 = read_json(path, None) or {}
+    s1.setdefault("results", {})
+    s1.setdefault("subset_rank", {})
+    return s1
+
+
+def stale_stage1(s1: dict, qids: list[str], descs: dict[str, str], index_fp: str | None) -> list[str]:
+    """qids whose stage-1 entry is missing, or was computed from another index or description."""
+    if index_fp is not None and s1.get("fingerprint", {}).get("index") != index_fp:
+        return list(qids)
+    res = s1["results"]
+    return [q for q in qids if q not in res or q not in descs or res[q].get("desc") != text_hash(descs[q])]
 
 
 def final_ranking(stage1: dict, rerank_scores: dict[str, dict[str, float]] | None, qids: list[str],
@@ -206,10 +288,10 @@ def subset_ranks(T: np.ndarray, R: np.ndarray, corpus: np.ndarray, corpus_ids: l
     from cir.retrieve import fuse_scores
     pos = {i: n for n, i in enumerate(corpus_ids)}
     instr = weights.pop("instr_emb", None)
-    refs_of = {q.qid: set(q.ref_ids) for q in queries}
     out = {}
     for r, q in enumerate(queries):
-        mem = [m for m in subsets.get(q.qid, []) if m in pos and m not in refs_of[q.qid]]
+        refs = set(q.ref_ids)
+        mem = [m for m in subsets.get(q.qid, []) if m in pos and m not in refs]
         if not mem:
             out[q.qid] = []
             continue
@@ -233,14 +315,13 @@ def extend_for_subset(ranked: dict[str, list[str]], subset_rank: dict[str, list[
 def load_ground_truth(split: str):
     """(gt, subsets) or (None, None). Codabench gt.csv first, else the official CIRR json."""
     gt_csv = CODABENCH / SPLIT_DIRS[split] / "gt.csv"
-    if gt_csv.exists():
-        gt = load_gt(gt_csv)
-        off = DATA / "cirr_official" / f"cap.rc2.{OFFICIAL_SPLITS[split]}.json"
-        subsets = load_cirr_official(off, f"cirr:{OFFICIAL_SPLITS[split]}:q:")[1] if off.exists() else None
-        return gt, subsets
     off = DATA / "cirr_official" / f"cap.rc2.{OFFICIAL_SPLITS[split]}.json"
+    prefix = f"cirr:{OFFICIAL_SPLITS[split]}:q:"
+    if gt_csv.exists():
+        subsets = load_cirr_official(off, prefix)[1] if off.exists() else None
+        return load_gt(gt_csv), subsets
     if off.exists():
-        return load_cirr_official(off, f"cirr:{OFFICIAL_SPLITS[split]}:q:")
+        return load_cirr_official(off, prefix)
     return None, None
 
 
@@ -264,13 +345,13 @@ class Pipeline:
         self.device = device or self._default_device()
         self._store = self._enc = self._vlm = None
         self._load_seconds = 0.0
-        eff_path = self.run_dir / "efficiency.json"
-        self.eff = json.load(open(eff_path, encoding="utf-8")) if eff_path.exists() else {}
+        self.eff = read_json(self.run_dir / "efficiency.json", None) or {}
         self.eff.setdefault("stages", {})
         self.eff.setdefault("params", {})
         self.eff.setdefault("model_load_seconds", {})
+        self.eff["mem_unit"] = "GiB"
 
-    # --- resources (lazy) ---------------------------------------------------------------
+    # --- resources (lazy; load time is kept out of per-query latency) -----------------------
     @staticmethod
     def _default_device() -> str:
         try:
@@ -288,6 +369,12 @@ class Pipeline:
         except ImportError:
             return None
 
+    def _loaded(self, what: str, t0: float):
+        dt = time.time() - t0
+        self._load_seconds += dt
+        self.eff["model_load_seconds"][what] = round(dt, 2)
+        return dt
+
     def store(self):
         if self._store is None:
             from cir.data import ImageStore
@@ -301,8 +388,8 @@ class Pipeline:
             elif (DATA / "images").exists():
                 self._store = ImageStore.from_folder(DATA / "images", self.images_csv)
             else:
-                raise SystemExit(f"no images: run scripts/fetch_data.py (looked in {shards and shards[0] or DATA})")
-            log(f"image store: {len(self._store)} images ({time.time() - t:.1f}s)")
+                raise SystemExit(f"no images: run scripts/fetch_data.py (looked in {DATA / 'hf' / 'cirr_imgs'})")
+            log(f"image store: {len(self._store)} images ({self._loaded('image_store', t):.1f}s)")
         return self._store
 
     def encoder(self):
@@ -312,11 +399,8 @@ class Pipeline:
             t = time.time()
             dtype = torch.float16 if self.device == "cuda" else torch.float32
             self._enc = SigLIPEncoder(self.paths.ret_id, device=self.device, dtype=dtype)
-            dt = time.time() - t
-            self._load_seconds += dt
-            self.eff["model_load_seconds"]["retriever"] = round(dt, 2)
+            log(f"loaded retriever {self.paths.ret_id} ({self._loaded('retriever', t):.1f}s)")
             self._record_params("retriever", self.paths.ret_id, self._enc)
-            log(f"loaded retriever {self.paths.ret_id} ({dt:.1f}s)")
         return self._enc
 
     def vlm(self):
@@ -326,26 +410,22 @@ class Pipeline:
             v = self.cfg["vlm"]
             self._vlm = QwenVLM(v["model_id"], dtype=v.get("dtype", "bfloat16"), device=self.device,
                                 max_pixels=int(v.get("max_pixels", 401408)))
-            dt = time.time() - t
-            self._load_seconds += dt
-            self.eff["model_load_seconds"]["vlm"] = round(dt, 2)
+            log(f"loaded VLM {v['model_id']} ({self._loaded('vlm', t):.1f}s)")
             self._record_params("vlm", v["model_id"], self._vlm)
-            log(f"loaded VLM {v['model_id']} ({dt:.1f}s)")
         return self._vlm
 
     def _record_params(self, role: str, model_id: str, obj):
         n = count_params(obj)
         self.eff["params"][role] = {"model_id": model_id, "n": n}
-        known = json.load(open(self.paths.params, encoding="utf-8")) if self.paths.params.exists() else {}
+        known = read_json(self.paths.params, {}) or {}
         known[model_id] = n
-        self.paths.params.parent.mkdir(parents=True, exist_ok=True)
-        json.dump(known, open(self.paths.params, "w", encoding="utf-8"), indent=1)
+        write_json(self.paths.params, known)
         assert_budget(count_params(*[x for x in (self._enc, self._vlm) if x is not None]))
 
     def total_params(self) -> dict:
         """Params of every model in the configured pipeline (VLM + retriever), from this run,
         cache/params.json, or a weight-free meta-device count."""
-        known = json.load(open(self.paths.params, encoding="utf-8")) if self.paths.params.exists() else {}
+        known = read_json(self.paths.params, {}) or {}
         parts = {}
         for role, mid in (("vlm", self.paths.vlm_id), ("retriever", self.paths.ret_id)):
             rec = self.eff["params"].get(role)
@@ -360,9 +440,15 @@ class Pipeline:
         return {"components": parts, "total": total, "total_B": round(total / 1e9, 3), "cap": CAP,
                 "within_budget": True}
 
+    def _note_peak(self, peak_gib: float | None):
+        if peak_gib is not None:
+            self.eff["peak_gpu_mem_gb"] = round(max(peak_gib, self.eff.get("peak_gpu_mem_gb") or 0.0), 3)
+
     # --- timing ---------------------------------------------------------------------------
     @contextmanager
     def stage(self, name: str, n_items: int):
+        """Times a per-query stage. The body may set info["n_computed"] (queries actually processed) and
+        info["ms_per_query"] (a measured latency that overrides (seconds - load) / n_computed)."""
         cuda = self._cuda()
         if cuda:
             cuda.synchronize()
@@ -374,25 +460,27 @@ class Pipeline:
             cuda.synchronize()
         dt = time.time() - t0
         load = self._load_seconds - load0
-        peak = cuda.max_memory_allocated() / 1e9 if cuda else None
+        peak = cuda.max_memory_allocated() / GIB if cuda else None
         n_comp = info.pop("n_computed", n_items)
-        entry = {"seconds": round(dt, 3), "model_load_seconds": round(load, 3), "n_queries": n_items,
-                 "n_computed": n_comp,
-                 "ms_per_query": round(1000 * (dt - load) / n_comp, 2) if n_comp else None,
+        ms = info.pop("ms_per_query", None)
+        if ms is None and n_comp:
+            ms = 1000 * (dt - load) / n_comp
+        entry = {"seconds": round(dt, 3), "load_seconds": round(load, 3), "n_queries": n_items,
+                 "n_computed": n_comp, "ms_per_query": round(ms, 2) if ms is not None else None,
                  "peak_gpu_mem_gb": round(peak, 3) if peak is not None else None, **info}
         prev = self.eff["stages"].get(name)
         if n_comp == 0 and prev and prev.get("n_computed"):
             entry = {**prev, "last_run": "cached"}  # keep the measured latency
         self.eff["stages"][name] = entry
-        if peak is not None:
-            self.eff["peak_gpu_mem_gb"] = round(max(peak, self.eff.get("peak_gpu_mem_gb") or 0.0), 3)
-        ms = entry["ms_per_query"]
+        self._note_peak(peak)
         log(f"stage={name} n={n_items} computed={n_comp} time={dt:.1f}s (load {load:.1f}s) "
-            f"ms/q={ms if ms is not None else '-'} peak={'%.2fGB' % peak if peak is not None else '-'}"
+            f"ms/q={entry['ms_per_query'] if entry['ms_per_query'] is not None else '-'} "
+            f"peak={'%.2fGiB' % peak if peak is not None else '-'}"
             + "".join(f" {k}={v}" for k, v in info.items() if not isinstance(v, (dict, list))))
 
     # --- stages ---------------------------------------------------------------------------
     def run_index(self):
+        """Offline indexing: reported under offline_indexing (seconds, ms/image, peak), not per query."""
         from cir.index import build_index, load_index
         p = self.paths
         if p.index.exists():
@@ -401,39 +489,46 @@ class Pipeline:
                 log(f"stage=index cached ({len(ids)} images) {p.index}")
                 self._note_indexing()
                 return
-        with self.stage("index", len(self.corpus_ids)) as info:
-            p.index.parent.mkdir(parents=True, exist_ok=True)
-            stats = build_index(self.store(), self.encoder(), p.index,
-                                batch_size=int(self.cfg["retriever"].get("batch_size", 64)))
-            stats = {**stats, "model_id": p.ret_id, "gpu": gpu_name()}
-            json.dump(stats, open(p.index_stats, "w", encoding="utf-8"), indent=1)
-            info["n_images"] = stats.get("n", len(self.corpus_ids))
+        store, enc = self.store(), self.encoder()
+        stats = build_index(store, enc, p.index, batch_size=int(self.cfg["retriever"].get("batch_size", 64)))
+        stats = {**stats, "model_id": p.ret_id, "gpu": gpu_name(),
+                 "model_load_seconds": self.eff["model_load_seconds"].get("retriever")}
+        write_json(p.index_stats, stats)
         self._note_indexing()
+        oi = self.eff["offline_indexing"]
+        log(f"stage=index n={oi['n_images']} time={oi['seconds']:.1f}s ms/image={oi['ms_per_image']} "
+            f"peak={oi['peak_gpu_mem_gb']}GiB -> {p.index}")
 
     def _note_indexing(self):
-        p = self.paths
-        if p.index_stats.exists():
-            s = json.load(open(p.index_stats, encoding="utf-8"))
-            n = s.get("n") or 0
-            self.eff["offline_indexing"] = {
-                "n_images": n, "seconds": s.get("seconds"), "peak_gpu_mem_gb": s.get("peak_mem_gb"),
-                "ms_per_image": round(1000 * s["seconds"] / n, 2) if n and s.get("seconds") else None,
-                "gpu": s.get("gpu"), "model_id": s.get("model_id")}
+        s = read_json(self.paths.index_stats, None)
+        if not s:
+            return
+        n, sec = s.get("n") or 0, s.get("seconds")
+        peak = s.get("peak_mem_gb")  # cir.index reports GiB
+        self.eff["offline_indexing"] = {
+            "n_images": n, "seconds": round(sec, 2) if sec else sec,
+            "ms_per_image": round(1000 * sec / n, 2) if n and sec else None,
+            "peak_gpu_mem_gb": round(peak, 3) if peak is not None else None,
+            "model_load_seconds": s.get("model_load_seconds"), "gpu": s.get("gpu"), "model_id": s.get("model_id")}
+        self._note_peak(peak if self.device == "cuda" else None)
 
     def run_querygen(self):
         from cir.querygen import generate_descriptions
         p, v = self.paths, self.cfg["vlm"]
         done = read_descriptions(p.descriptions)
         todo = [q for q in self.queries if q.qid not in done]
+        if todo:  # load before timing so per-query latency excludes model and image-store loading
+            vlm, store = self.vlm(), self.store()
         with self.stage("querygen", len(self.queries)) as info:
             if todo:
-                p.descriptions.parent.mkdir(parents=True, exist_ok=True)
-                generate_descriptions(self.vlm(), todo, self.store(), p.descriptions,
-                                      batch_size=int(v.get("batch_size", 16)),
-                                      max_new_tokens=int(v.get("max_new_tokens", 64)))
+                stats: dict = {}
+                generate_descriptions(vlm, todo, store, p.descriptions, batch_size=int(v.get("batch_size", 16)),
+                                      max_new_tokens=int(v.get("max_new_tokens", 64)), stats=stats)
+                if stats.get("n"):
+                    info["ms_per_query"] = 1000 * stats["seconds"] / stats["n"]
             info["n_computed"] = len(todo)
 
-    def _text_emb(self, npy: Path, texts: dict[str, str], bs: int) -> np.ndarray:
+    def _text_emb(self, npy: Path, texts: dict[str, str], bs: int) -> tuple[np.ndarray, int]:
         """Cached SigLIP text embeddings for self.queries; re-encode rows whose text changed."""
         rows, cached_txt = load_emb(npy)
         todo = [q for q in self.qids if q not in rows or cached_txt.get(q) != texts[q]]
@@ -446,48 +541,62 @@ class Pipeline:
         return np.stack([rows[q] for q in self.qids]).astype(np.float32), len(todo)
 
     def run_retrieve(self):
-        from cir.index import load_index
         from cir.retrieve import retrieve_chunked
-        p, f = self.paths, self.cfg["fusion"]
+        p = self.paths
         if not p.index.exists():
             raise SystemExit(f"missing index {p.index}: run --stages index first")
         descs = read_descriptions(p.descriptions)
         missing = [q for q in self.qids if q not in descs]
         if missing:
             raise SystemExit(f"{len(missing)} queries have no description in {p.descriptions}: run querygen first")
-        ids, corpus = load_index(p.index)
-        corpus = np.asarray(corpus, np.float32)
-        tw, iw = float(f.get("text_weight", 1.0)), float(f.get("image_weight", 0.0))
-        inw = float(f.get("instruction_weight", 0.0))
+        ids, corpus = load_corpus_index(p.index, self.corpus_ids)
+        tw, iw, inw = fusion_weights(self.cfg)
         bs = int(self.cfg["retriever"].get("text_batch_size", 128))
         K = stage1_k(self.cfg)
+        R_all = ref_embeddings(self.all_queries, ids, corpus)  # index lookups, no model
+        R = R_all[: len(self.queries)]                          # self.queries is a prefix of all_queries
+        prev = self.eff["stages"].get("retrieve", {})
         with self.stage("retrieve", len(self.queries)) as info:
+            t, load0 = time.time(), self._load_seconds
             T, n_new = self._text_emb(p.desc_emb, {q: descs[q] for q in self.qids}, bs)
-            # instruction embeddings: needed when instr weight > 0; also cached whenever the encoder
-            # is loaded anyway, so tune_fusion can grid instruction_weight
             I = None
-            if inw > 0 or self._enc is not None:
-                I, _ = self._text_emb(p.instr_emb, {q.qid: q.text for q in self.queries}, bs)
-            # reference embeddings: from the index, for every query of the split (cheap)
-            R_all = ref_embeddings(self.all_queries, ids, corpus)
-            save_emb(p.ref_emb, {q.qid: R_all[i] for i, q in enumerate(self.all_queries)},
-                     {q.qid: "|".join(q.ref_ids) for q in self.all_queries})
-            R = R_all[: len(self.queries)]  # self.queries is a prefix of all_queries
-            # YAML fusion.instruction_weight -> fuse_scores(instr_weight=...)
-            weights = dict(text_weight=tw, image_weight=iw, instr_emb=I if inw > 0 else None, instr_weight=inw)
+            if inw > 0:
+                I, n_new_i = self._text_emb(p.instr_emb, {q.qid: q.text for q in self.queries}, bs)
+                n_new = max(n_new, n_new_i)
+            enc_sec = time.time() - t - (self._load_seconds - load0)
+            t = time.time()
+            weights = dict(text_weight=tw, image_weight=iw, instr_emb=I, instr_weight=inw)
             top_ids, top_sc = retrieve_chunked(T, R, corpus, self.queries, ids, K, chunk=512, **weights)
-            s1 = load_stage1(p.stage1)
-            s1.update({"fusion": {"text_weight": tw, "image_weight": iw, "instruction_weight": inw}, "k": K})
-            for r, qid in enumerate(self.qids):
-                s1["results"][qid] = {"ids": list(top_ids[r]), "scores": [float(x) for x in top_sc[r]]}
-            _, subsets = load_ground_truth(self.split)
-            if subsets:
-                s1["subset_rank"].update(subset_ranks(T, R, corpus, ids, self.queries, subsets, **weights))
-            p.stage1.parent.mkdir(parents=True, exist_ok=True)
-            json.dump(s1, open(p.stage1, "w", encoding="utf-8"))
-            info["n_computed"] = len(self.queries)
-            info["desc_encoded"] = n_new
-            info["k"] = K
+            search_ms = 1000 * (time.time() - t) / len(self.queries)
+            enc_ms = 1000 * enc_sec / n_new if n_new else prev.get("encode_ms_per_query")
+            info.update(n_computed=len(self.queries), desc_encoded=n_new, k=K,
+                        encode_ms_per_query=round(enc_ms, 2) if enc_ms is not None else None,
+                        search_ms_per_query=round(search_ms, 3),
+                        ms_per_query=(enc_ms or 0.0) + search_ms)
+        # bookkeeping outside the timed block
+        if inw == 0 and self._enc is not None:  # cache instruction embeddings for tune_fusion
+            self._text_emb(p.instr_emb, {q.qid: q.text for q in self.queries}, bs)
+        save_emb(p.ref_emb, {q.qid: R_all[i] for i, q in enumerate(self.all_queries)},
+                 {q.qid: "|".join(q.ref_ids) for q in self.all_queries})
+        s1 = load_stage1(p.stage1)
+        fp = {"index": index_fingerprint(p.index), "corpus_n": len(ids)}
+        if s1.get("fingerprint") != fp:  # index changed: drop every cached result
+            s1["results"], s1["subset_rank"] = {}, {}
+        s1.update({"fingerprint": fp, "fusion": {"text_weight": tw, "image_weight": iw, "instruction_weight": inw},
+                   "k": K})
+        n_short = 0
+        for r, q in enumerate(self.queries):
+            refs = set(q.ref_ids)
+            keep = [(i, float(s)) for i, s in zip(top_ids[r], top_sc[r]) if np.isfinite(s) and i not in refs]
+            n_short += len(keep) < min(K, len(ids))
+            s1["results"][q.qid] = {"ids": [i for i, _ in keep], "scores": [s for _, s in keep],
+                                    "desc": text_hash(descs[q.qid])}
+        if n_short:
+            log(f"note: {n_short} queries have fewer than {K} stage-1 results after removing references")
+        _, subsets = load_ground_truth(self.split)
+        if subsets:
+            s1["subset_rank"].update(subset_ranks(T, R, corpus, ids, self.queries, subsets, **weights))
+        write_json(p.stage1, s1, indent=None)
 
     def run_rerank(self):
         r = self.cfg["rerank"]
@@ -500,26 +609,35 @@ class Pipeline:
         done = read_rerank(p.rerank, p.vlm_id)
         todo = [q for q in self.queries
                 if not all(c in done.get(q.qid, {}) for c in s1["results"][q.qid]["ids"][:top_k])]
+        if todo:  # load before timing so per-query latency excludes model and image-store loading
+            vlm, store = self.vlm(), self.store()
         with self.stage("rerank", len(self.queries)) as info:
             if todo:
-                import inspect
                 cands = [s1["results"][q.qid]["ids"][:top_k] for q in todo]
-                p.rerank.parent.mkdir(parents=True, exist_ok=True)
-                kw = {"batch_size": int(r.get("batch_size", 8))}
-                # rerank.max_pixels (default 200704 = 256*28*28): smaller images for the many re-rank pairs
-                if "max_pixels" in inspect.signature(rerank).parameters:
-                    kw["max_pixels"] = int(r.get("max_pixels", 200704))
-                elif r.get("max_pixels"):
+                stats: dict = {}
+                kw = {"batch_size": int(r.get("batch_size", 8)), "stats": stats}
+                params = inspect.signature(rerank).parameters
+                if "max_pixels" in params:
+                    kw["max_pixels"] = int(r.get("max_pixels", RERANK_MAX_PIXELS))
+                else:
                     log("note: cir.rerank.rerank() takes no max_pixels; rerank.max_pixels is ignored")
-                rerank(self.vlm(), todo, cands, self.store(), p.rerank, **kw)
+                rerank(vlm, todo, cands, store, p.rerank, **kw)
+                n_pairs = stats.get("n_pairs", 0)
+                if n_pairs:  # partial cache hits score only new candidates: report per pair, scaled to top_k
+                    ms_pair = 1000 * stats["seconds"] / n_pairs
+                    info.update(n_pairs=n_pairs, ms_per_pair=round(ms_pair, 2), ms_per_query=ms_pair * top_k)
             info["n_computed"] = len(todo)
             info["top_k"] = top_k
 
     def _need_stage1(self) -> dict:
-        s1 = load_stage1(self.paths.stage1)
-        missing = [q for q in self.qids if q not in s1["results"]]
-        if missing:
-            raise SystemExit(f"{len(missing)} queries missing from {self.paths.stage1}: run --stages retrieve first")
+        p = self.paths
+        s1 = load_stage1(p.stage1)
+        descs = read_descriptions(p.descriptions)
+        fp = index_fingerprint(p.index) if p.index.exists() else None
+        stale = stale_stage1(s1, self.qids, descs, fp)
+        if stale:
+            raise SystemExit(f"{len(stale)} queries missing or stale in {p.stage1} (index or descriptions changed): "
+                             f"run --stages retrieve first")
         return s1
 
     def rankings(self) -> tuple[dict, dict, dict]:
@@ -528,7 +646,8 @@ class Pipeline:
         stage1_rank = {q: list(s1["results"][q]["ids"]) for q in self.qids}
         r = self.cfg["rerank"]
         if not r.get("enabled", False):
-            return stage1_rank, stage1_rank, s1.get("subset_rank", {})
+            self.eff["n_reranked"] = 0
+            return stage1_rank, stage1_rank, s1["subset_rank"]
         from cir.rerank import combine
         rows = read_rerank(self.paths.rerank, self.paths.vlm_id)
         final, n_rr = final_ranking(s1, rows, self.qids, int(r.get("top_k", 20)), float(r.get("weight", 1.0)),
@@ -537,7 +656,23 @@ class Pipeline:
             log(f"warning: {len(self.qids) - n_rr}/{len(self.qids)} queries have no re-rank scores "
                 f"in {self.paths.rerank}; they keep the stage-1 order")
         self.eff["n_reranked"] = n_rr
-        return final, stage1_rank, s1.get("subset_rank", {})
+        return final, stage1_rank, s1["subset_rank"]
+
+    def _subset_ranks_from_cache(self, qids: list[str], subsets: dict) -> dict[str, list[str]]:
+        """Recompute subset rankings from cached embeddings (no model) for queries the stage-1 cache lacks."""
+        p = self.paths
+        ids, corpus = load_corpus_index(p.index, self.corpus_ids)
+        desc_rows, _ = load_emb(p.desc_emb)
+        instr_rows, _ = load_emb(p.instr_emb)
+        tw, iw, inw = fusion_weights(self.cfg)
+        qs = [q for q in self.queries if q.qid in set(qids)]
+        if any(q.qid not in desc_rows for q in qs) or (inw > 0 and any(q.qid not in instr_rows for q in qs)):
+            raise SystemExit("Recall_subset needs cached embeddings for every query: run --stages retrieve first")
+        T = np.stack([desc_rows[q.qid] for q in qs]).astype(np.float32)
+        I = np.stack([instr_rows[q.qid] for q in qs]).astype(np.float32) if inw > 0 else None
+        R = ref_embeddings(qs, ids, corpus)
+        return subset_ranks(T, R, corpus, ids, qs, subsets, text_weight=tw, image_weight=iw,
+                            instr_emb=I, instr_weight=inw)
 
     def run_eval(self):
         gt, subsets = load_ground_truth(self.split)
@@ -549,6 +684,11 @@ class Pipeline:
             log("stage=eval skipped: none of the queries has ground truth")
             return
         final, s1, sub_rank = self.rankings()
+        if subsets:
+            lacking = [q for q in gt if q in subsets and q not in sub_rank]
+            if lacking:
+                log(f"computing subset rankings for {len(lacking)} queries from cached embeddings")
+                sub_rank = {**sub_rank, **self._subset_ranks_from_cache(lacking, subsets)}
 
         def score(ranked):
             m = evaluate(ranked, gt)
@@ -557,11 +697,11 @@ class Pipeline:
             return {k: round(v, 3) for k, v in m.items()}
 
         mf = score(final)
-        n_rr = self.eff.get("n_reranked", 0) if final is not s1 else 0
+        n_rr = self.eff.get("n_reranked", 0)
         out = {"n_queries": len(gt), "n_reranked": n_rr, "final": mf}
         if n_rr:
             out["stage1"] = score(s1)
-        json.dump(out, open(self.run_dir / "metrics.json", "w", encoding="utf-8"), indent=1)
+        write_json(self.run_dir / "metrics.json", out)
         log(f"stage=eval n={len(gt)} -> {self.run_dir / 'metrics.json'}")
         keys = ["R@1", "R@5", "R@10", "R@50", "mAP@10", "Rsub@1"]
         log("metrics final: " + " ".join(f"{k}={mf[k]:.2f}" for k in keys if k in mf))
@@ -576,11 +716,17 @@ class Pipeline:
         path = self.run_dir / ("submission.json" if fmt == "cirr_json" else "submission.csv")
         write_submission(final, path, fmt=fmt, k=k)
         problems = validate_submission(path, self.queries, self.corpus_ids, k=k)
+        partial = len(self.queries) < len(self.all_queries)
         log(f"stage=submit wrote {path} ({len(final)} queries, k={k}, fmt={fmt}); "
-            f"validation: {'OK' if not problems else f'{len(problems)} problems'}")
+            f"validation: {'OK' if not problems else f'{len(problems)} problems'}"
+            + (" for the --limit subset only" if partial else ""))
+        if partial:
+            log(f"WARNING: PARTIAL submission ({len(self.queries)}/{len(self.all_queries)} queries, --limit); "
+                f"Codabench will reject it. Rerun submit without --limit.")
         for pr in problems[:20]:
             log(f"  problem: {pr}")
-        self.eff["submission"] = {"path": str(path), "problems": len(problems)}
+        self.eff["submission"] = {"path": str(path), "problems": len(problems), "n_queries": len(self.queries),
+                                  "total_queries": len(self.all_queries), "partial": partial}
         if problems:
             raise SystemExit("submission failed validation")
 
@@ -596,11 +742,11 @@ class Pipeline:
             self.eff["total_params"] = {"total": None, "error": str(e)}
         self.eff["split"] = self.split
         self.eff["n_queries"] = len(self.queries)
-        json.dump(self.eff, open(self.run_dir / "efficiency.json", "w", encoding="utf-8"), indent=1)
+        write_json(self.run_dir / "efficiency.json", self.eff)
         cfg_out = {"config": self.cfg, "stages": stages, "limit": args.limit, "run_name": args.run_name,
                    "config_path": str(args.config), "overrides": args.override, "cir_root": str(ROOT),
                    "cache": {k: str(v) for k, v in vars(self.paths).items() if isinstance(v, Path)}}
-        json.dump(cfg_out, open(self.run_dir / "config.json", "w", encoding="utf-8"), indent=1)
+        write_json(self.run_dir / "config.json", cfg_out)
 
 
 def gpu_name() -> str | None:
