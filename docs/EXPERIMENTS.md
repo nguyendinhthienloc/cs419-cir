@@ -209,3 +209,5 @@ Too much weight on the re-ranker hurts. The weight was chosen on public val.
 
 **Blend with the fine-tuned base** (siglip block 1, BGE-VL-large 0.75, BGE-VL-base-ft 1.75; params unchanged at 3.958B):
 R@1 **55.35**, R@5 85.24, R@10 91.75, R@50 98.33, mAP@10 67.81, Rsub@1 78.81 (before re-ranking), against 51.54 with the zero-shot base.
+
+Codabench #1101896 (fused + VLM re-rank top-20, w 0.75; local R@1 53.98 / mAP@10 65.68): **0.6963** (from 0.6796).
