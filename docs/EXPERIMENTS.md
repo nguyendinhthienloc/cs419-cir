@@ -151,3 +151,19 @@ Cost: 178 ms per (query, candidate) pair on the L4 (batch 16, max_pixels 200,704
 
 GME was dropped: it doesn't fit beside the VLM (5.56B total), and its paper lists CIRR among its training sets. BGE-VL is trained on MegaPairs (public, synthetic, no CIRR/PinPoint) and fits: Qwen2-VL 2.21 + SigLIP2 1.14 + Combiner 0.035 + BGE-VL-large 0.43 + BGE-VL-base 0.15 = **3.96B ≤ 4B**.
 Loading notes: BGE-VL's remote code crashes on transformers 5.27, so it is loaded as a plain `CLIPModel` (identical weights, query = normalize(text + image)). GME was re-implemented on the built-in Qwen2-VL class.
+
+## 10. Multi-model fusion (full val, 4,181 queries)
+
+Full-val zero-shot: BGE-VL-large R@1 42.74 / R@5 73.43 / R@10 82.64 / R@50 95.07 / mAP@10 55.66 (23.8 ms/query, gallery 53 s, 1.86 GiB);
+BGE-VL-base R@1 42.12 / 71.70 / 81.61 / 95.14 / 54.46 (15.5 ms/query, gallery 35 s, 0.91 GiB). The 300-query sample (R@1 ≈ 48–50) overestimated them: small samples mislead.
+
+Score-level fusion (`scripts/fuse_extra.py`): each source's [Q, N] scores are z-normalised per query, then summed with weights.
+Sources: SigLIP block (caption 1 + instruction 3 + Combiner 5), BGE-VL-large, BGE-VL-base. Grid 0–2 step 0.25.
+
+| System | R@1 | R@5 | R@10 | R@25 | R@50 | mAP@10 | Rsub@1 |
+|---|---|---|---|---|---|---|---|
+| SigLIP block (caption + instr + Combiner) | 45.06 | 76.32 | 84.74 | n/a | 96.25 | 58.01 | 71.59 |
+| **+ 0.75·BGE-VL-large + 1.0·BGE-VL-base** | **51.54** | **80.91** | **88.59** | **94.79** | **97.56** | **63.84** | **76.58** |
+
+Total params: Qwen2-VL-2B 2.209B + SigLIP2 1.136B + Combiner 0.035B + BGE-VL-large 0.428B + BGE-VL-base 0.150B = **3.958B ≤ 4B**.
+Submission: `outputs/public-fused-bge/submission.zip` (`scripts/write_fused.py`).
