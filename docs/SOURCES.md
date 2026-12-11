@@ -19,7 +19,7 @@ This is the bibliography of every model, dataset, method and tool the CS419 CIR 
 | BGE-VL-large (MMRet-L) | [`BAAI/BGE-VL-large`](https://huggingface.co/BAAI/BGE-VL-large) | 427,616,512 | MIT | **Used.** Zero-shot, then fine-tuned on CIRR train (`bge-vl-large-ft`) | Zhou et al., "MegaPairs: Massive Data Synthesis For Universal Multimodal Retrieval", ACL 2025 (Vol. 1, pp. 19076–19095), arXiv [2412.14475](https://arxiv.org/abs/2412.14475) | `zhou2025megapairs` |
 | BGE-VL-base (MMRet-B) | [`BAAI/BGE-VL-base`](https://huggingface.co/BAAI/BGE-VL-base) | 149,620,736 | MIT | **Used.** Zero-shot, then fine-tuned on CIRR train (`bge-vl-base-ft`) | Same paper (MegaPairs) | `zhou2025megapairs` |
 | GME-Qwen2-VL-2B | [`Alibaba-NLP/gme-Qwen2-VL-2B-Instruct`](https://huggingface.co/Alibaba-NLP/gme-Qwen2-VL-2B-Instruct) | 2,208,985,600 | Apache-2.0 | **Evaluated, rejected.** Over budget beside the VLM, and its training data includes CIRR | Zhang et al., "Bridging Modalities: Improving Universal Multimodal Retrieval by Multimodal Large Language Models", CVPR 2025, pp. 9274–9285; arXiv [2412.16855](https://arxiv.org/abs/2412.16855) (titled "GME: ...") | `zhang2025gme` |
-| Qwen3-VL-Embedding-2B | [`Qwen/Qwen3-VL-Embedding-2B`](https://huggingface.co/Qwen/Qwen3-VL-Embedding-2B) | 2,127,532,032 | Apache-2.0 | **Candidate** (not yet run by us) | Li et al., "Qwen3-VL-Embedding and Qwen3-VL-Reranker: A Unified Framework for State-of-the-Art Multimodal Retrieval and Ranking", arXiv [2601.04720](https://arxiv.org/abs/2601.04720), 2026 | `li2026qwen3vlembedding` |
+| Qwen3-VL-Embedding-2B | [`Qwen/Qwen3-VL-Embedding-2B`](https://huggingface.co/Qwen/Qwen3-VL-Embedding-2B) | 2,127,532,032 | Apache-2.0 | **Evaluated** (`qwen3-vl-emb-2b` in `eval_retriever.py`): val R@1 57.0 on the first 300 queries, full gallery, no training. Probably saw CIRR train (MMEB-train) | Li et al., "Qwen3-VL-Embedding and Qwen3-VL-Reranker: A Unified Framework for State-of-the-Art Multimodal Retrieval and Ranking", arXiv [2601.04720](https://arxiv.org/abs/2601.04720), 2026 | `li2026qwen3vlembedding` |
 | Qwen3-VL-Reranker-2B | [`Qwen/Qwen3-VL-Reranker-2B`](https://huggingface.co/Qwen/Qwen3-VL-Reranker-2B) | 2,127,532,032 | Apache-2.0 | **Candidate** re-ranker (see `pinpoint_papers.md`) | Same report as above | `li2026qwen3vlembedding` |
 | SigLIP so400m (v1) | [`google/siglip-so400m-patch14-384`](https://huggingface.co/google/siglip-so400m-patch14-384) | 877,960,498 | Apache-2.0 | Config alternative only; not used in results | Zhai et al., "Sigmoid Loss for Language Image Pre-Training", ICCV 2023, arXiv 2303.15343 **[not re-checked]** | (none) |
 
@@ -27,6 +27,7 @@ Notes:
 - **Budget of the final system:** 2.209 + 1.136 + 0.035 (Combiner) + 0.428 + 0.150 = **3.958B ≤ 4B** (`EXPERIMENTS.md` §10).
 - **BGE-VL loading:** we load BGE-VL as a plain `CLIPModel` (identical weights), because its remote code fails on transformers 5.27.
 - **GME loading:** we re-implemented GME on the built-in Qwen2-VL class.
+- **Qwen3-VL-Embedding loading:** built-in `Qwen3VLForConditionalGeneration` (no remote code), re-implementing the card's `scripts/qwen3_vl_embedding.py` (chat prompt, last-token pooling). The query instruction is the one the official MMEB-V2 eval uses for CIRR. Code: [github.com/QwenLM/Qwen3-VL-Embedding](https://github.com/QwenLM/Qwen3-VL-Embedding).
 
 ## 2. Datasets
 

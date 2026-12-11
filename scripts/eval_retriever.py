@@ -26,9 +26,26 @@ Models (all loaded with the NATIVE transformers classes; no remote code runs):
       min/max 256/1280 visual tokens (the card's defaults). Query instruction = the GME paper appendix
       CIRR instruction; gallery images use the default "You are a helpful assistant." (is_query=False).
       NOTE: GME's training data includes M-BEIR, which contains CIRR train, so GME is not zero-shot on CIRR.
+  qwen3-vl-emb-2b  Qwen/Qwen3-VL-Embedding-2B (2.13B, Apache-2.0, arXiv 2601.04720)
+      The card's scripts/qwen3_vl_embedding.Qwen3VLEmbedder re-done on transformers'
+      Qwen3VLForConditionalGeneration (its .model = Qwen3VLModel is exactly what the card's remote wrapper
+      wraps; lm_head is tied and unused). Chat prompt "<|im_start|>system\n{instruction}<|im_end|>\n
+      <|im_start|>user\n<image>...{text}<|im_end|>\n<|im_start|>assistant\n" (the repo's chat template,
+      add_generation_prompt=True; an instruction gets a trailing "." unless it ends in punctuation), images
+      first, right padding, full forward (M-RoPE + DeepStack), last-token pooling, L2 norm, 2048-d.
+      Images: qwen_vl_utils-style smart_resize to multiples of 32 within [min, max] pixels, and the same
+      budget passed to every processor call (size={shortest_edge, longest_edge}). Default max 320 visual
+      tokens = 327,680 px (the card allows 1800 tokens; --max-image-tokens to change). Query instruction =
+      the one the official MMEB-V2 eval uses for CIRR (ziyjiang/MMEB_Test_Instruct qry_inst); gallery
+      images use the card's default "Represent the user's input." (the eval leaves tgt_inst unused).
+      Several reference images go into ONE prompt, interleaved (Qwen3-VL is natively multi-image;
+      --multi-ref mean gives the per-image-then-mean behaviour of the other models).
+      NOTE: CIRR train is in MMEB-train, which the Qwen3-VL-Embedding training data probably includes, so
+      this is not strictly zero-shot on CIRR either.
 
 Queries with 2+ reference images (PinPoint; CIRR has none): one fused embedding per reference image with the
-same instruction, then the mean, re-normalised. Queries with no reference image use a text-only embedding.
+same instruction, then the mean, re-normalised (qwen3-vl-emb-2b: all images in one prompt, see above).
+Queries with no reference image use a text-only embedding.
 
 Caches (under $CIR_ROOT/cache/<model tag>/, tag = model id with "/" -> "__", as run_pipeline):
   index_public.npz            {ids: str[N], emb: float16[N, D]}   (cir.index format)
@@ -66,16 +83,25 @@ GIB = 1024 ** 3
 GME_CIRR_INSTRUCTION = ("Retrieve a day-to-day image that aligns with the modification instructions "
                         "of the provided image.")
 GME_DEFAULT_INSTRUCTION = "You are a helpful assistant."
+# Qwen3-VL-Embedding: the official MMEB-V2 eval's CIRR query instruction (qry_inst minus "<|image_1|>\n");
+# documents get the card's default system prompt.
+QWEN3_CIRR_INSTRUCTION = "Given an image, find a similar everyday image with the described changes:"
+QWEN3_DEFAULT_INSTRUCTION = "Represent the user's input."
+QUERY_ONLY_SETTINGS = ("instruction", "multi_ref")  # settings that do not change gallery embeddings
 FINETUNED = CACHE / "finetuned"  # scripts/finetune_bgevl.py writes its best model here
 MODELS = {  # name -> (model id or local dir, backend, default batch)
     "bge-vl-base": ("BAAI/BGE-VL-base", "bge", 64),
     "bge-vl-large": ("BAAI/BGE-VL-large", "bge", 64),
     "gme-2b": ("Alibaba-NLP/gme-Qwen2-VL-2B-Instruct", "gme", 8),
+    "qwen3-vl-emb-2b": ("Qwen/Qwen3-VL-Embedding-2B", "qwen3", 4),
     # BGE-VL fine-tuned on CIRR train (NOT zero-shot); caches go to cache/<name>/ (see cache_tag)
     "bge-vl-base-ft": (str(FINETUNED / "bge-vl-base-cirr"), "bge", 64),
     "bge-vl-large-ft": (str(FINETUNED / "bge-vl-large-cirr"), "bge", 64),
 }
 LOCAL_MODELS = {"bge-vl-base-ft", "bge-vl-large-ft"}
+# visual-token budget per backend: (min, max); 1 visual token = (2 * patch)^2 pixels after the 2x2 merge
+IMAGE_TOKENS = {"gme": (256, 1280), "qwen3": (4, 320)}
+TOKEN_PIXELS = {"gme": 28 * 28, "qwen3": 32 * 32}
 
 
 def cache_tag(name: str) -> str:
@@ -310,13 +336,146 @@ class GMEEncoder:
             return self._embed(list(texts), list(images), self.instruction).numpy().astype(np.float32)
 
 
+def _punct(instruction: str) -> str:
+    """Qwen3VLEmbedder.format_model_input: strip, and end the instruction with '.' unless it ends in punctuation."""
+    import unicodedata
+    s = (instruction or "").strip()
+    return s + "." if s and not unicodedata.category(s[-1]).startswith("P") else s
+
+
+def qwen3_prompt(text: str | None, n_images: int, instruction: str) -> str:
+    """The Qwen3-VL-Embedding chat template (add_generation_prompt=True): system = instruction, user = images
+    then text ("NULL" when there is neither)."""
+    user = "<|vision_start|><|image_pad|><|vision_end|>" * n_images + (text or "")
+    if not user:
+        user = "NULL"
+    return (f"<|im_start|>system\n{_punct(instruction)}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n"
+            f"<|im_start|>assistant\n")
+
+
+def last_token_pool(hidden, attention_mask):
+    """Hidden state at each row's last attended position (Qwen3VLEmbedder._pooling_last; any padding side)."""
+    import torch
+    col = attention_mask.shape[1] - attention_mask.flip(dims=[1]).argmax(dim=1) - 1
+    return hidden[torch.arange(hidden.shape[0], device=hidden.device), col]
+
+
+class Qwen3VLEmbEncoder:
+    """Qwen3-VL-Embedding-2B on the native Qwen3-VL classes (see the module docstring)."""
+
+    multi_image = True  # encode_queries passes a list of reference images per query
+
+    def __init__(self, model_id: str, device: str, dtype: str = "bfloat16", min_image_tokens: int = 4,
+                 max_image_tokens: int = 320, max_length: int = 8192, instruction: str = QWEN3_CIRR_INSTRUCTION,
+                 attn_implementation: str = "sdpa", multi_ref: str = "interleave", load_model: bool = True):
+        import torch
+        from transformers import AutoProcessor
+        self.model_id = model_id
+        self.device = torch.device(device)
+        self.dtype = torch.float32 if self.device.type == "cpu" else getattr(torch, dtype)
+        self.min_pixels = min_image_tokens * TOKEN_PIXELS["qwen3"]
+        self.max_pixels = max_image_tokens * TOKEN_PIXELS["qwen3"]
+        self.processor = AutoProcessor.from_pretrained(model_id, padding_side="right")
+        self.processor.tokenizer.padding_side = "right"
+        self.max_length = max_length
+        self.instruction = instruction
+        self.multi_image = multi_ref == "interleave"
+        self._check_pixel_budget(max_image_tokens)
+        self.model = None
+        if load_model:
+            from transformers import Qwen3VLForConditionalGeneration
+            model, info = Qwen3VLForConditionalGeneration.from_pretrained(
+                model_id, dtype=self.dtype, attn_implementation=attn_implementation, output_loading_info=True)
+            missing = [k for k in info.get("missing_keys", []) if "lm_head" not in k]  # tied / unused
+            if missing:
+                raise RuntimeError(f"{model_id}: missing weights {missing[:5]}")
+            self.model = model.to(self.device).eval()
+        self.settings = {"model_id": model_id, "dtype": str(self.dtype), "min_image_tokens": min_image_tokens,
+                         "max_image_tokens": max_image_tokens, "max_length": max_length,
+                         "instruction": instruction, "gallery_instruction": QWEN3_DEFAULT_INSTRUCTION,
+                         "pooling": "last-token", "positions": "mrope", "multi_ref": multi_ref}
+
+    def _size(self) -> dict:
+        return {"shortest_edge": self.min_pixels, "longest_edge": self.max_pixels}
+
+    def _resize(self, image):
+        """qwen_vl_utils.fetch_image (image_patch_size=16 -> factor 32), as the card's process_vision_info."""
+        return gme_fetch_resize(image, self.min_pixels, self.max_pixels, factor=32)
+
+    def _check_pixel_budget(self, max_tokens: int):
+        """Start-up check: a large image must come out at <= max_tokens visual tokens along the real path."""
+        from PIL import Image
+        enc = self._inputs([None], [[Image.new("RGB", (2400, 1800))]], QWEN3_DEFAULT_INSTRUCTION)
+        thw = enc["image_grid_thw"][0]
+        n = int(thw.prod()) // 4  # 2x2 spatial merge
+        n_pad = int((enc["input_ids"] == self.processor.tokenizer.convert_tokens_to_ids("<|image_pad|>")).sum())
+        if n > max_tokens or n_pad != n:
+            raise RuntimeError(f"pixel budget not applied: {n} visual tokens ({n_pad} pads), max {max_tokens}")
+        self.check_tokens = n
+
+    def _inputs(self, texts: list, image_lists: list, instruction: str):
+        prompts = [qwen3_prompt(t, len(ims), instruction) for t, ims in zip(texts, image_lists)]
+        flat = [self._resize(im) for ims in image_lists for im in ims]
+        return self.processor(text=prompts, images=flat or None, size=self._size(), padding=True,
+                              truncation=True, max_length=self.max_length, return_tensors="pt")
+
+    @property
+    def dim(self) -> int:
+        cfg = self.model.config
+        return int(getattr(getattr(cfg, "text_config", cfg), "hidden_size"))
+
+    def num_params(self) -> int:
+        return sum(p.numel() for p in self.model.parameters())  # lm_head tied: counted once
+
+    def _embed(self, texts: list, image_lists: list, instruction: str):
+        import torch
+        enc = self._inputs(texts, image_lists, instruction)
+        n_img = sum(len(ims) for ims in image_lists)
+        if n_img and int(enc["image_grid_thw"].shape[0]) != n_img:
+            raise RuntimeError(f"{n_img} images but {enc['image_grid_thw'].shape[0]} image grids")
+        enc = {k: (v.to(self.device, self.dtype) if k == "pixel_values" else v.to(self.device))
+               for k, v in enc.items()}
+        hid = self.model.model(**enc, use_cache=False).last_hidden_state
+        e = last_token_pool(hid, enc["attention_mask"]).float()
+        return torch.nn.functional.normalize(e, dim=-1).cpu()
+
+    def encode_images(self, images, batch_size: int = 4) -> np.ndarray:
+        import torch
+        out = []
+        with torch.inference_mode():
+            for i in range(0, len(images), batch_size):
+                b = images[i:i + batch_size]
+                out.append(self._embed([None] * len(b), [[im] for im in b], QWEN3_DEFAULT_INSTRUCTION).numpy())
+        return np.concatenate(out).astype(np.float32) if out else np.zeros((0, self.dim), np.float32)
+
+    def encode_queries(self, images: list, texts: list[str]) -> np.ndarray:
+        """images[i]: None, one image, or a list of images (all go into the prompt, in order)."""
+        import torch
+        lists = [[] if im is None else (list(im) if isinstance(im, (list, tuple)) else [im]) for im in images]
+        with torch.inference_mode():
+            return self._embed(list(texts), lists, self.instruction).numpy().astype(np.float32)
+
+
+def image_budget(backend: str, a) -> tuple[int, int]:
+    lo, hi = IMAGE_TOKENS[backend]
+    return (getattr(a, "min_image_tokens", None) or lo, getattr(a, "max_image_tokens", None) or hi)
+
+
 def load_encoder(name: str, device: str, a) -> object:
     model_id, backend, _ = MODELS[name]
     if backend == "bge":
         enc = BGEVLEncoder(model_id, device, dtype=a.dtype or "float16")
+    elif backend == "qwen3":
+        lo, hi = image_budget(backend, a)
+        enc = Qwen3VLEmbEncoder(model_id, device, dtype=a.dtype or "bfloat16", min_image_tokens=lo,
+                                max_image_tokens=hi, instruction=a.instruction or QWEN3_CIRR_INSTRUCTION,
+                                attn_implementation=a.attn, multi_ref=getattr(a, "multi_ref", None) or "interleave")
+        log(f"pixel budget {enc.min_pixels}-{enc.max_pixels} px; a 2400x1800 image -> {enc.check_tokens} "
+            f"visual tokens")
     else:
-        enc = GMEEncoder(model_id, device, dtype=a.dtype or "bfloat16", min_image_tokens=a.min_image_tokens,
-                         max_image_tokens=a.max_image_tokens, instruction=a.instruction or GME_CIRR_INSTRUCTION,
+        lo, hi = image_budget(backend, a)
+        enc = GMEEncoder(model_id, device, dtype=a.dtype or "bfloat16", min_image_tokens=lo,
+                         max_image_tokens=hi, instruction=a.instruction or GME_CIRR_INSTRUCTION,
                          attn_implementation=a.attn)
     if name in LOCAL_MODELS:  # machine-independent id + a fingerprint of the fine-tuned weights
         enc.settings.update(model_id=name, weights=weights_fingerprint(model_id))
@@ -337,8 +496,14 @@ def settings_for(name: str, device: str, a) -> dict:
             s.update(model_id=name, weights=weights_fingerprint(model_id))
         return s
     dt = "float32" if cpu else (a.dtype or "bfloat16")
-    return {"model_id": model_id, "dtype": f"torch.{dt}", "min_image_tokens": a.min_image_tokens,
-            "max_image_tokens": a.max_image_tokens, "max_length": 1800,
+    lo, hi = image_budget(backend, a)
+    if backend == "qwen3":
+        return {"model_id": model_id, "dtype": f"torch.{dt}", "min_image_tokens": lo, "max_image_tokens": hi,
+                "max_length": 8192, "instruction": a.instruction or QWEN3_CIRR_INSTRUCTION,
+                "gallery_instruction": QWEN3_DEFAULT_INSTRUCTION, "pooling": "last-token", "positions": "mrope",
+                "multi_ref": getattr(a, "multi_ref", None) or "interleave"}
+    return {"model_id": model_id, "dtype": f"torch.{dt}", "min_image_tokens": lo,
+            "max_image_tokens": hi, "max_length": 1800,
             "instruction": a.instruction or GME_CIRR_INSTRUCTION, "pooling": "last-token",
             "positions": "sequential"}
 
@@ -367,9 +532,10 @@ class Cuda:
 
 
 def index_settings(settings: dict) -> dict:
-    """Settings that change gallery embeddings (the query instruction does not; GME images use the default)."""
-    s = {k: v for k, v in settings.items() if k != "instruction"}
-    if "instruction" in settings:
+    """Settings that change gallery embeddings (the query instruction does not; gallery images use the model's
+    default instruction: settings["gallery_instruction"] if given, else GME's)."""
+    s = {k: v for k, v in settings.items() if k not in QUERY_ONLY_SETTINGS}
+    if "instruction" in settings and "gallery_instruction" not in settings:
         s["gallery_instruction"] = GME_DEFAULT_INSTRUCTION
     return s
 
@@ -406,16 +572,26 @@ def save_cq(npy: Path, rows: dict[str, np.ndarray], texts: dict[str, str], setti
 
 
 def encode_queries(enc, queries: list[Query], store: ImageStore, batch: int) -> dict[str, np.ndarray]:
-    """{qid: L2 embedding}; one fused embedding per (query, reference) pair, mean over references."""
-    pairs = []  # (query index, image id or None, text)
+    """{qid: L2 embedding}; one fused embedding per (query, reference) pair, mean over references. Encoders with
+    multi_image=True get one entry per query with the list of all its reference images instead."""
+    multi = bool(getattr(enc, "multi_image", False))
+    pairs = []  # (query index, image id / tuple of ids / None, text)
     for qi, q in enumerate(queries):
+        if multi:
+            pairs.append((qi, tuple(q.ref_ids) or None, q.text))
+            continue
         for r in (q.ref_ids or [None]):
             pairs.append((qi, r, q.text))
     acc = np.zeros((len(queries), enc.dim), np.float32)
     from tqdm import tqdm
+
+    def load(r):
+        if r is None:
+            return None
+        return [store.get(x) for x in r] if isinstance(r, tuple) else store.get(r)
     for i in tqdm(range(0, len(pairs), batch), desc="queries", unit="batch"):
         b = pairs[i:i + batch]
-        ims = [store.get(r) if r is not None else None for _, r, _ in b]
+        ims = [load(r) for _, r, _ in b]
         e = enc.encode_queries(ims, [t for _, _, t in b])
         for (qi, _, _), row in zip(b, e):
             acc[qi] += row
@@ -453,13 +629,18 @@ def main(argv=None):
     ap.add_argument("--model", required=True, choices=list(MODELS))
     ap.add_argument("--split", default="public", choices=["public"])
     ap.add_argument("--limit", type=int, default=None, help="first N queries (the gallery is always full)")
-    ap.add_argument("--batch", type=int, default=None, help="batch size (default: 64 BGE-VL, 8 GME)")
+    ap.add_argument("--batch", type=int, default=None, help="batch size (default: 64 BGE-VL, 8 GME, 4 Qwen3-VL)")
     ap.add_argument("--device", default=None)
-    ap.add_argument("--dtype", default=None, help="float16 (BGE default) | bfloat16 (GME default) | float32")
-    ap.add_argument("--instruction", default=None, help="GME query instruction (default: the paper's CIRR one)")
-    ap.add_argument("--min-image-tokens", type=int, default=256, help="GME visual-token budget (card default)")
-    ap.add_argument("--max-image-tokens", type=int, default=1280, help="GME visual-token budget (card default)")
-    ap.add_argument("--attn", default="sdpa", help="GME attn_implementation (sdpa | flash_attention_2 | eager)")
+    ap.add_argument("--dtype", default=None, help="float16 (BGE default) | bfloat16 (GME/Qwen3 default) | float32")
+    ap.add_argument("--instruction", default=None,
+                    help="query instruction (default: GME paper's CIRR one / MMEB-V2's CIRR one for Qwen3)")
+    ap.add_argument("--min-image-tokens", type=int, default=None,
+                    help="visual-token budget, min (default: GME 256 as its card, Qwen3 4 as its card)")
+    ap.add_argument("--max-image-tokens", type=int, default=None,
+                    help="visual-token budget, max (default: GME 1280 as its card; Qwen3 320 = 327,680 px)")
+    ap.add_argument("--multi-ref", default=None, choices=["interleave", "mean"],
+                    help="Qwen3: 2+ reference images in one prompt (default) or one embedding each, then the mean")
+    ap.add_argument("--attn", default="sdpa", help="GME/Qwen3 attn_implementation (sdpa | flash_attention_2 | eager)")
     ap.add_argument("--max-gallery", type=int, default=None,
                     help="smoke test only: encode just the first N gallery images (no cache written)")
     a = ap.parse_args(argv)
