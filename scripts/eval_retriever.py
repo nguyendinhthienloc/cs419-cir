@@ -13,6 +13,9 @@ Models (all loaded with the NATIVE transformers classes; no remote code runs):
       exactly as the card's remote `encode(images=, text=)` (modeling_MMRet_CLIP.encode_multimodal).
       The remote code itself fails on transformers 5.x (text position_ids buffer -> IndexError), but the
       checkpoint is a plain CLIPModel, so transformers.CLIPModel loads it with no missing/unexpected keys.
+  bge-vl-base-ft / bge-vl-large-ft   the same models FINE-TUNED on CIRR train by scripts/finetune_bgevl.py,
+      loaded from $CIR_ROOT/cache/finetuned/bge-vl-{base,large}-cirr/; caches under cache/<name>/, settings
+      carry a fingerprint of the weights; outputs under outputs/ft-<name>/.
   gme-2b        Alibaba-NLP/gme-Qwen2-VL-2B-Instruct (2.21B, Apache-2.0)
       Re-implements the card's gme_inference.GmeQwen2VL on transformers' Qwen2VLForConditionalGeneration
       (the card says its remote code breaks on transformers >= 4.52): chat prompt
@@ -63,11 +66,37 @@ GIB = 1024 ** 3
 GME_CIRR_INSTRUCTION = ("Retrieve a day-to-day image that aligns with the modification instructions "
                         "of the provided image.")
 GME_DEFAULT_INSTRUCTION = "You are a helpful assistant."
-MODELS = {  # name -> (model id, backend, default batch)
+FINETUNED = CACHE / "finetuned"  # scripts/finetune_bgevl.py writes its best model here
+MODELS = {  # name -> (model id or local dir, backend, default batch)
     "bge-vl-base": ("BAAI/BGE-VL-base", "bge", 64),
     "bge-vl-large": ("BAAI/BGE-VL-large", "bge", 64),
     "gme-2b": ("Alibaba-NLP/gme-Qwen2-VL-2B-Instruct", "gme", 8),
+    # BGE-VL fine-tuned on CIRR train (NOT zero-shot); caches go to cache/<name>/ (see cache_tag)
+    "bge-vl-base-ft": (str(FINETUNED / "bge-vl-base-cirr"), "bge", 64),
+    "bge-vl-large-ft": (str(FINETUNED / "bge-vl-large-cirr"), "bge", 64),
 }
+LOCAL_MODELS = {"bge-vl-base-ft", "bge-vl-large-ft"}
+
+
+def cache_tag(name: str) -> str:
+    """Cache folder under $CIR_ROOT/cache: tag(hub id) for hub models, the name itself for local fine-tunes
+    (fuse_extra.EXTRA_IDS maps those names to themselves, so both resolve to the same folder)."""
+    return name if name in LOCAL_MODELS else tag(MODELS[name][0])
+
+
+def weights_fingerprint(model_dir: str | Path) -> str:
+    """Size + sha1 of the first/last 8 MiB of model.safetensors: a retrained model invalidates the caches."""
+    import hashlib
+    f = Path(model_dir) / "model.safetensors"
+    if not f.exists():
+        raise SystemExit(f"no fine-tuned model at {model_dir} (run scripts/finetune_bgevl.py first)")
+    size, h, chunk = f.stat().st_size, hashlib.sha1(), 8 << 20
+    with open(f, "rb") as fh:
+        h.update(fh.read(chunk))
+        if size > chunk:
+            fh.seek(max(chunk, size - chunk))
+            h.update(fh.read(chunk))
+    return f"{size}-{h.hexdigest()[:16]}"
 
 
 def log(msg: str):
@@ -289,6 +318,8 @@ def load_encoder(name: str, device: str, a) -> object:
         enc = GMEEncoder(model_id, device, dtype=a.dtype or "bfloat16", min_image_tokens=a.min_image_tokens,
                          max_image_tokens=a.max_image_tokens, instruction=a.instruction or GME_CIRR_INSTRUCTION,
                          attn_implementation=a.attn)
+    if name in LOCAL_MODELS:  # machine-independent id + a fingerprint of the fine-tuned weights
+        enc.settings.update(model_id=name, weights=weights_fingerprint(model_id))
     want = settings_for(name, device, a)
     if enc.settings != want:  # keeps the no-model cache check (settings_for) honest
         raise RuntimeError(f"encoder settings {enc.settings} != expected {want}")
@@ -301,7 +332,10 @@ def settings_for(name: str, device: str, a) -> dict:
     cpu = not device.startswith("cuda")
     if backend == "bge":
         dt = "float32" if cpu else (a.dtype or "float16")
-        return {"model_id": model_id, "fusion": "norm(text+image)", "dtype": f"torch.{dt}", "max_text_len": 77}
+        s = {"model_id": model_id, "fusion": "norm(text+image)", "dtype": f"torch.{dt}", "max_text_len": 77}
+        if name in LOCAL_MODELS:
+            s.update(model_id=name, weights=weights_fingerprint(model_id))
+        return s
     dt = "float32" if cpu else (a.dtype or "bfloat16")
     return {"model_id": model_id, "dtype": f"torch.{dt}", "min_image_tokens": a.min_image_tokens,
             "max_image_tokens": a.max_image_tokens, "max_length": 1800,
@@ -439,10 +473,11 @@ def main(argv=None):
     queries = all_queries[:a.limit] if a.limit else all_queries
     corpus_ids = [i for i, _ in load_image_index(images_csv)]
     gt, subsets = load_ground_truth(a.split)
-    cdir = CACHE / tag(model_id)
+    cdir = CACHE / cache_tag(a.model)
     idx_path, idx_stats = cdir / f"index_{a.split}.npz", cdir / f"index_{a.split}.stats.json"
     cq_path = cdir / f"cq_emb_{a.split}.npy"
-    run_dir = OUTPUTS / (f"zs-{a.model}" + (f"-limit{a.limit}" if a.limit else ""))
+    run_dir = OUTPUTS / (("ft-" if a.model in LOCAL_MODELS else "zs-") + a.model
+                         + (f"-limit{a.limit}" if a.limit else ""))
     eff = read_json(run_dir / "efficiency.json", {}) or {}
     cuda = Cuda(device)
 
@@ -559,6 +594,7 @@ def main(argv=None):
           f"mAP@10={m['mAP@10']:.2f} Rsub@1={m.get('Rsub@1', float('nan')):.2f} params={(params or 0) / 1e9:.3f}B "
           f"(n={len(gt_q)}, ms/query={msq}, gallery {gstats.get('seconds')}s, "
           f"peak {eff['peak_gpu_mem_gib']} GiB) -> {run_dir}", flush=True)
+    return m
 
 
 if __name__ == "__main__":

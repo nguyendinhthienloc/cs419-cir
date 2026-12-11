@@ -20,7 +20,7 @@ The combiner term needs a trained checkpoint (combiner.ckpt, default $CIR_ROOT/c
 combiner.pt, see run_pipeline.combiner_ckpt) and the cached reference + instruction SigLIP embeddings; it is part
 of the SigLIP block, i.e. added before that block's per-query z-normalisation.
 
---extra takes eval_retriever names (bge-vl-base, bge-vl-large, gme-2b) or HF model ids.
+--extra takes eval_retriever names (bge-vl-base, bge-vl-large, gme-2b, bge-vl-base-ft, bge-vl-large-ft) or HF ids.
 --no-base fuses only the extra models (useful before the main SigLIP2 caches exist).
 Selection score = mean of R@1, R@5, R@10 and Rsub@1 (cir.metrics.selection_score), as in tune_fusion.
 Queries are processed in chunks (--chunk), so the full [Q, N] matrix is never held for every query at once.
@@ -44,7 +44,9 @@ from cir.metrics import evaluate, selection_score  # noqa: E402
 
 COLS = ["R@1", "R@5", "R@10", "R@50", "mAP@10", "Rsub@1", "score"]
 EXTRA_IDS = {"bge-vl-base": "BAAI/BGE-VL-base", "bge-vl-large": "BAAI/BGE-VL-large",
-             "gme-2b": "Alibaba-NLP/gme-Qwen2-VL-2B-Instruct"}
+             "gme-2b": "Alibaba-NLP/gme-Qwen2-VL-2B-Instruct",
+             # local fine-tunes (scripts/finetune_bgevl.py): cache folder = the name (eval_retriever.cache_tag)
+             "bge-vl-base-ft": "bge-vl-base-ft", "bge-vl-large-ft": "bge-vl-large-ft"}
 
 
 # ----------------------------------------------------------------------------- maths
