@@ -18,6 +18,7 @@ rerank:
   top_k: 20
   weight: 1.0               # final = z(stage1) + weight * z(rerank)
   batch_size: 8
+  max_pixels: 200704       # smaller images for rerank so top-k can be larger
 output:
   k: 50
   format: csv               # csv (query_index,retrieved_image_id rows) | cirr_json
