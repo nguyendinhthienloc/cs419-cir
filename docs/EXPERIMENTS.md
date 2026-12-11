@@ -276,3 +276,18 @@ The strongest single retriever so far, above our fine-tuned BGE-VL-large (52.12 
 
 The caption adds nothing once Qwen3-Emb is in, and the new system needs no generation at query time. Stage-1 latency is about 83 + 20 + 40 ms/query vs ~2.5 s with the VLM caption and re-rank. Submission: `outputs/public-q3emb`.
 Next: query-side LoRA on Qwen3-Emb (Agent L).
+
+## 16. Uncertainty-gated re-rank cascade (bonus / efficiency; `scripts/eval_cascade.py`)
+
+Re-rank only the queries whose stage-1 top-1/top-2 margin is below τ. On the fused-ft stage 1 with Qwen2-VL top-20 re-ranking (w 0.5); latency estimated as 336 ms stage 1 + 20 × 178 ms per re-ranked query:
+
+| re-ranked | ms/query | R@1 | mAP@10 | Rsub@1 | random gate R@1 |
+|---|---|---|---|---|---|
+| 0% | 336 | 56.92 | 69.02 | 79.05 | 56.92 |
+| 20% | 1,049 | 57.47 | 69.52 | 79.89 | 57.42 |
+| 35% | 1,583 | 58.50 | 70.17 | 80.51 | 57.68 |
+| **45%** | **1,938** | **58.67** | **70.40** | 80.96 | 57.65 |
+| 65% | 2,650 | **58.84** | **70.51** | 81.42 | 58.15 |
+| 100% | 3,896 | 58.77 | 70.49 | 81.56 | 58.77 |
+
+The margin gate reaches the full re-rank quality at ~50% of the VLM cost, and slightly exceeds it at 65%: re-ranking confident queries can only hurt. It beats a random gate of the same size by ~1 R@1 at 35–45%. Plot: outputs/cascade/cascade.png.
