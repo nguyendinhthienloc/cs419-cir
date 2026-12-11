@@ -1,0 +1,305 @@
+% references.bib: every paper used or cited by the CS419 CIR project.
+% Titles, authors and years were checked against arXiv abstract pages on 2026-12-12 (Agent I).
+% Venues were checked as noted. "UNVERIFIED" in a note field means that field was not confirmed
+% against a primary source. Long author lists from arXiv are kept in full.
+
+% ---------------------------------------------------------------- Benchmarks / datasets
+
+@inproceedings{mahadev2026pinpoint,
+  title     = {PinPoint: Evaluation of Composed Image Retrieval with Explicit Negatives, Multi-Image Queries, and Paraphrase Testing},
+  author    = {Mahadev, Rohan and Yuan, Joyce and Poirson, Patrick and Xue, David and Wu, Hao-Yu and Kislyuk, Dmitry},
+  booktitle = {Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
+  pages     = {9742--9751},
+  year      = {2026},
+  eprint    = {2603.04598},
+  archivePrefix = {arXiv},
+  note      = {Page numbers taken from the FactEmbed (arXiv 2611.05193) bibliography; CVF page not reachable}
+}
+
+@inproceedings{liu2021cirr,
+  title     = {Image Retrieval on Real-life Images with Pre-trained Vision-and-Language Models},
+  author    = {Liu, Zheyuan and Rodriguez-Opazo, Cristian and Teney, Damien and Gould, Stephen},
+  booktitle = {Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV)},
+  pages     = {2125--2134},
+  year      = {2021},
+  eprint    = {2108.04024},
+  archivePrefix = {arXiv}
+}
+
+@inproceedings{suhr2019nlvr2,
+  title     = {A Corpus for Reasoning About Natural Language Grounded in Photographs},
+  author    = {Suhr, Alane and Zhou, Stephanie and Zhang, Ally and Zhang, Iris and Bai, Huajun and Artzi, Yoav},
+  booktitle = {Proceedings of the 57th Annual Meeting of the Association for Computational Linguistics (ACL)},
+  pages     = {6418--6428},
+  year      = {2019},
+  eprint    = {1811.00491},
+  archivePrefix = {arXiv}
+}
+
+@inproceedings{wu2021fashioniq,
+  title     = {Fashion IQ: A New Dataset Towards Retrieving Images by Natural Language Feedback},
+  author    = {Wu, Hui and Gao, Yupeng and Guo, Xiaoxiao and Al-Halah, Ziad and Rennie, Steven and Grauman, Kristen and Feris, Rogerio},
+  booktitle = {Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
+  pages     = {11307--11317},
+  year      = {2021},
+  eprint    = {1905.12794},
+  archivePrefix = {arXiv}
+}
+
+@inproceedings{levy2024lasco,
+  title     = {Data Roaming and Quality Assessment for Composed Image Retrieval},
+  author    = {Levy, Matan and Ben-Ari, Rami and Darshan, Nir and Lischinski, Dani},
+  booktitle = {Proceedings of the AAAI Conference on Artificial Intelligence},
+  volume    = {38},
+  number    = {4},
+  pages     = {2991--2999},
+  year      = {2024},
+  doi       = {10.1609/aaai.v38i4.28081},
+  eprint    = {2303.09429},
+  archivePrefix = {arXiv}
+}
+
+@inproceedings{lin2014coco,
+  title     = {Microsoft {COCO}: Common Objects in Context},
+  author    = {Lin, Tsung-Yi and Maire, Michael and Belongie, Serge and Bourdev, Lubomir and Girshick, Ross and Hays, James and Perona, Pietro and Ramanan, Deva and Zitnick, C. Lawrence and Doll{\'a}r, Piotr},
+  booktitle = {European Conference on Computer Vision (ECCV)},
+  year      = {2014},
+  eprint    = {1405.0312},
+  archivePrefix = {arXiv},
+  note      = {Venue from common knowledge; UNVERIFIED in this session}
+}
+
+@inproceedings{zhao2024ultraedit,
+  title     = {UltraEdit: Instruction-based Fine-Grained Image Editing at Scale},
+  author    = {Zhao, Haozhe and Ma, Xiaojian and Chen, Liang and Si, Shuzheng and Wu, Rujie and An, Kaikai and Yu, Peiyu and Zhang, Minjia and Li, Qing and Chang, Baobao},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS), Datasets and Benchmarks Track},
+  year      = {2024},
+  eprint    = {2407.05282},
+  archivePrefix = {arXiv}
+}
+
+@inproceedings{zhou2025megapairs,
+  title     = {MegaPairs: Massive Data Synthesis For Universal Multimodal Retrieval},
+  author    = {Zhou, Junjie and Liu, Zheng and Liu, Ze and Xiao, Shitao and Wang, Yueze and Zhao, Bo and Zhang, Chen Jason and Lian, Defu and Xiong, Yongping},
+  booktitle = {Proceedings of the 63rd Annual Meeting of the Association for Computational Linguistics (ACL), Volume 1: Long Papers},
+  pages     = {19076--19095},
+  year      = {2025},
+  eprint    = {2412.14475},
+  archivePrefix = {arXiv},
+  note      = {Venue and pages from the PinPoint bibliography. Also the paper for BGE-VL (MMRet) models}
+}
+
+@inproceedings{wei2024uniir,
+  title     = {UniIR: Training and Benchmarking Universal Multimodal Information Retrievers},
+  author    = {Wei, Cong and Chen, Yang and Chen, Haonan and Hu, Hexiang and Zhang, Ge and Fu, Jie and Ritter, Alan and Chen, Wenhu},
+  booktitle = {European Conference on Computer Vision (ECCV)},
+  year      = {2024},
+  eprint    = {2311.17136},
+  archivePrefix = {arXiv},
+  note      = {M-BEIR; source of the clides/M-BEIR-CIRR-Images mirror we tried. Venue UNVERIFIED in this session}
+}
+
+% ---------------------------------------------------------------- Models
+
+@article{wang2024qwen2vl,
+  title   = {Qwen2-VL: Enhancing Vision-Language Model's Perception of the World at Any Resolution},
+  author  = {Wang, Peng and Bai, Shuai and Tan, Sinan and Wang, Shijie and Fan, Zhihao and Bai, Jinze and Chen, Keqin and Liu, Xuejing and Wang, Jialin and Ge, Wenbin and Fan, Yang and Dang, Kai and Du, Mengfei and Ren, Xuancheng and Men, Rui and Liu, Dayiheng and Zhou, Chang and Zhou, Jingren and Lin, Junyang},
+  journal = {arXiv preprint arXiv:2409.12191},
+  year    = {2024}
+}
+
+@article{bai2025qwen3vl,
+  title   = {Qwen3-VL Technical Report},
+  author  = {Bai, Shuai and Cai, Yuxuan and Chen, Ruizhe and Chen, Keqin and Chen, Xionghui and Cheng, Zesen and others},
+  journal = {arXiv preprint arXiv:2511.21631},
+  year    = {2025},
+  note    = {64 authors on arXiv; abbreviated here}
+}
+
+@article{tschannen2025siglip2,
+  title   = {SigLIP 2: Multilingual Vision-Language Encoders with Improved Semantic Understanding, Localization, and Dense Features},
+  author  = {Tschannen, Michael and Gritsenko, Alexey and Wang, Xiao and Naeem, Muhammad Ferjad and Alabdulmohsin, Ibrahim and Parthasarathy, Nikhil and Evans, Talfan and Beyer, Lucas and Xia, Ye and Mustafa, Basil and H{\'e}naff, Olivier and Harmsen, Jeremiah and Steiner, Andreas and Zhai, Xiaohua},
+  journal = {arXiv preprint arXiv:2502.14786},
+  year    = {2025}
+}
+
+@inproceedings{zhang2025gme,
+  title     = {Bridging Modalities: Improving Universal Multimodal Retrieval by Multimodal Large Language Models},
+  author    = {Zhang, Xin and Zhang, Yanzhao and Xie, Wen and Li, Mingxin and Dai, Ziqi and Long, Dingkun and Xie, Pengjun and Zhang, Meishan and Li, Wenjie and Zhang, Min},
+  booktitle = {Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
+  pages     = {9274--9285},
+  year      = {2025},
+  eprint    = {2412.16855},
+  archivePrefix = {arXiv},
+  note      = {arXiv title: "GME: Improving Universal Multimodal Retrieval by Multimodal LLMs"}
+}
+
+@article{li2026qwen3vlembedding,
+  title   = {Qwen3-VL-Embedding and Qwen3-VL-Reranker: A Unified Framework for State-of-the-Art Multimodal Retrieval and Ranking},
+  author  = {Li, Mingxin and Zhang, Yanzhao and Long, Dingkun and Chen, Keqin and Song, Sibo and Bai, Shuai and Yang, Zhibo and Xie, Pengjun and Yang, An and Liu, Dayiheng and Zhou, Jingren and Lin, Junyang},
+  journal = {arXiv preprint arXiv:2601.04720},
+  year    = {2026}
+}
+
+@article{zhou2026wemm,
+  title   = {WeMM-Embedding: WeChat Multi-Modal Embedding Technical Report},
+  author  = {Zhou, Junjie and Mei, Ke and Li, Lei and Wang, Tianyi and Rao, Fengyun and Lyu, Jing},
+  journal = {arXiv preprint arXiv:2608.24053},
+  year    = {2026},
+  note    = {Not used; cited for PinPoint comparison only}
+}
+
+@inproceedings{radford2021clip,
+  title     = {Learning Transferable Visual Models From Natural Language Supervision},
+  author    = {Radford, Alec and Kim, Jong Wook and Hallacy, Chris and Ramesh, Aditya and Goh, Gabriel and Agarwal, Sandhini and Sastry, Girish and Askell, Amanda and Mishkin, Pamela and Clark, Jack and Krueger, Gretchen and Sutskever, Ilya},
+  booktitle = {International Conference on Machine Learning (ICML)},
+  pages     = {8748--8763},
+  year      = {2021},
+  eprint    = {2103.00020},
+  archivePrefix = {arXiv}
+}
+
+% ---------------------------------------------------------------- Methods we built on
+
+@inproceedings{gao2023hyde,
+  title     = {Precise Zero-Shot Dense Retrieval without Relevance Labels},
+  author    = {Gao, Luyu and Ma, Xueguang and Lin, Jimmy and Callan, Jamie},
+  booktitle = {Proceedings of the 61st Annual Meeting of the Association for Computational Linguistics (ACL)},
+  year      = {2023},
+  eprint    = {2212.10496},
+  archivePrefix = {arXiv},
+  note      = {HyDE. Venue from common knowledge; UNVERIFIED in this session}
+}
+
+@inproceedings{karthik2024cirevl,
+  title     = {Vision-by-Language for Training-Free Compositional Image Retrieval},
+  author    = {Karthik, Shyamgopal and Roth, Karsten and Mancini, Massimiliano and Akata, Zeynep},
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year      = {2024},
+  eprint    = {2310.09291},
+  archivePrefix = {arXiv},
+  note      = {CIReVL. Venue from common knowledge; UNVERIFIED in this session}
+}
+
+@article{baldrati2023clip4cir,
+  title   = {Composed Image Retrieval using Contrastive Learning and Task-oriented {CLIP}-based Features},
+  author  = {Baldrati, Alberto and Bertini, Marco and Uricchio, Tiberio and Del Bimbo, Alberto},
+  journal = {ACM Transactions on Multimedia Computing, Communications and Applications (TOMM)},
+  year    = {2023},
+  eprint  = {2308.11485},
+  archivePrefix = {arXiv},
+  note    = {CLIP4Cir Combiner; journal from the PinPoint bibliography}
+}
+
+@inproceedings{baldrati2022clip4cir,
+  title     = {Effective Conditioned and Composed Image Retrieval Combining {CLIP}-Based Features},
+  author    = {Baldrati, Alberto and Bertini, Marco and Uricchio, Tiberio and Del Bimbo, Alberto},
+  booktitle = {Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
+  pages     = {21466--21474},
+  year      = {2022},
+  note      = {Demo paper introducing the Combiner; metadata from the PinPoint bibliography; no arXiv ID checked}
+}
+
+@inproceedings{nogueira2020monot5,
+  title     = {Document Ranking with a Pretrained Sequence-to-Sequence Model},
+  author    = {Nogueira, Rodrigo and Jiang, Zhiying and Lin, Jimmy},
+  booktitle = {Findings of the Association for Computational Linguistics: EMNLP 2020},
+  year      = {2020},
+  eprint    = {2003.06713},
+  archivePrefix = {arXiv},
+  note      = {True/false token-logit relevance scoring. Venue UNVERIFIED in this session}
+}
+
+@inproceedings{lin2025mmembed,
+  title     = {{MM-Embed}: Universal Multimodal Retrieval with Multimodal {LLMs}},
+  author    = {Lin, Sheng-Chieh and Lee, Chankyu and Shoeybi, Mohammad and Lin, Jimmy and Catanzaro, Bryan and Ping, Wei},
+  booktitle = {International Conference on Learning Representations (ICLR)},
+  year      = {2025},
+  eprint    = {2411.02571},
+  archivePrefix = {arXiv},
+  note      = {Zero-shot MLLM prompt-and-rerank for composed queries}
+}
+
+@article{jung2025soft,
+  title   = {Soft Filtering: Guiding Zero-shot Composed Image Retrieval with Prescriptive and Proscriptive Constraints},
+  author  = {Jung, Youjin and Cho, Seongwoo and Min, Hyun-seok and Choi, Sungchul},
+  journal = {arXiv preprint arXiv:2512.20781},
+  year    = {2025},
+  note    = {Must-have / must-avoid filtering; proposed for PinPoint negation}
+}
+
+@article{oord2018cpc,
+  title   = {Representation Learning with Contrastive Predictive Coding},
+  author  = {van den Oord, Aaron and Li, Yazhe and Vinyals, Oriol},
+  journal = {arXiv preprint arXiv:1807.03748},
+  year    = {2018},
+  note    = {InfoNCE loss}
+}
+
+@inproceedings{montague2001zscore,
+  title     = {Relevance Score Normalization for Metasearch},
+  author    = {Montague, Mark and Aslam, Javed A.},
+  booktitle = {Proceedings of the Tenth International Conference on Information and Knowledge Management (CIKM)},
+  pages     = {427--433},
+  year      = {2001},
+  note      = {z-score normalisation for score fusion. Not on arXiv; title, authors, pages UNVERIFIED in this session}
+}
+
+@inproceedings{fox1994combsum,
+  title     = {Combination of Multiple Searches},
+  author    = {Fox, Edward A. and Shaw, Joseph A.},
+  booktitle = {Proceedings of the Second Text REtrieval Conference (TREC-2)},
+  pages     = {243--252},
+  year      = {1994},
+  note      = {CombSUM linear fusion. Not on arXiv; UNVERIFIED in this session}
+}
+
+% ---------------------------------------------------------------- Related work cited in the PinPoint note
+
+@article{wu2026triad,
+  title   = {{TRIAD}: Multimodal Retrieval across Abstraction, Constraints, and State},
+  author  = {Wu, Xiangyang and Ju, Chen and Chen, Xu and Peng, Likang and Lan, Jinsong and Tang, Haihong and Hu, Yang},
+  journal = {arXiv preprint arXiv:2611.12364},
+  year    = {2026}
+}
+
+@article{moon2026factembed,
+  title   = {Factorized {MLLM} Embeddings for Composed Image Retrieval},
+  author  = {Moon, WonJun and Kim, Seongchan and Kim, Dahun and Kim, Seungryong},
+  journal = {arXiv preprint arXiv:2611.05193},
+  year    = {2026}
+}
+
+% ---------------------------------------------------------------- Tools
+
+@inproceedings{wolf2020transformers,
+  title     = {Transformers: State-of-the-Art Natural Language Processing},
+  author    = {Wolf, Thomas and Debut, Lysandre and Sanh, Victor and Chaumond, Julien and Delangue, Clement and Moi, Anthony and Cistac, Pierric and Rault, Tim and Louf, R{\'e}mi and Funtowicz, Morgan and Davison, Joe and Shleifer, Sam and von Platen, Patrick and Ma, Clara and Jernite, Yacine and Plu, Julien and Xu, Canwen and Le Scao, Teven and Gugger, Sylvain and Drame, Mariama and Lhoest, Quentin and Rush, Alexander M.},
+  booktitle = {Proceedings of the 2020 Conference on Empirical Methods in Natural Language Processing: System Demonstrations},
+  pages     = {38--45},
+  year      = {2020},
+  eprint    = {1910.03771},
+  archivePrefix = {arXiv},
+  note      = {arXiv title "HuggingFace's Transformers: ..."; EMNLP venue and pages UNVERIFIED in this session}
+}
+
+@inproceedings{paszke2019pytorch,
+  title     = {{PyTorch}: An Imperative Style, High-Performance Deep Learning Library},
+  author    = {Paszke, Adam and Gross, Sam and Massa, Francisco and Lerer, Adam and Bradbury, James and Chanan, Gregory and Killeen, Trevor and Lin, Zeming and Gimelshein, Natalia and Antiga, Luca and Desmaison, Alban and K{\"o}pf, Andreas and Yang, Edward and DeVito, Zach and Raison, Martin and Tejani, Alykhan and Chilamkurthy, Sasank and Steiner, Benoit and Fang, Lu and Bai, Junjie and Chintala, Soumith},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  year      = {2019},
+  eprint    = {1912.01703},
+  archivePrefix = {arXiv}
+}
+
+@article{xu2022codabench,
+  title   = {Codabench: Flexible, Easy-to-Use, and Reproducible Meta-Benchmark Platform},
+  author  = {Xu, Zhen and Escalera, Sergio and Pav{\~a}o, Adrien and Richard, Magali and Tu, Wei-Wei and Yao, Quanming and Zhao, Huan and Guyon, Isabelle},
+  journal = {Patterns},
+  volume  = {3},
+  number  = {7},
+  year    = {2022},
+  eprint  = {2110.05802},
+  archivePrefix = {arXiv},
+  note    = {arXiv title "Codabench: Flexible, Easy-to-Use and Reproducible Benchmarking Platform"; journal title, volume and author order UNVERIFIED in this session}
+}
