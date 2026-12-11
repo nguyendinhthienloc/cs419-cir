@@ -254,3 +254,25 @@ Combiner head alone (epoch chosen on CIRR train-dev):
 
 In the full blend (same weights), the CIRR+FIQ head scores R@1 56.66 vs 56.92 with the CIRR-only head: the head's gain is absorbed by the fine-tuned BGE-VL terms on CIRR. FashionIQ may still help PinPoint's fashion and home queries, but CIRR val can't show that.
 Next: fine-tune BGE-VL-base on CIRR + FIQ.
+
+## 15. BGE-VL-base on CIRR+FashionIQ, Qwen3-VL-Embedding-2B, and a Qwen2-VL-free system (2026-12-12)
+
+**BGE-VL-base fine-tuned on CIRR 0.7 + FashionIQ 0.3** (4 epochs, ~462 s/epoch because FIQ images are streamed): val R@1 49.68 / R@5 81.66 / R@10 89.60 / mAP@10 63.03, against 50.04 / 81.78 / 89.72 / 63.16 for CIRR only.
+In the blend: R@1 56.97 vs 56.92. **A tie on CIRR**. The FIQ version is kept as the current `bge-vl-base-ft`, for its fashion/product coverage, which matters for PinPoint. The CIRR-only weights are backed up.
+
+**UltraEdit**: 30,000 triplets / 50,130 images fetched (36 shards, 470 s). Not yet embedded or trained on.
+
+**Qwen3-VL-Embedding-2B** (Apache-2.0, 2.128B; built-in `Qwen3VLForConditionalGeneration`, last-token pooling, ≤320 visual tokens/image), on full val:
+R@1 51.28, R@5 81.22, R@10 88.93, R@50 97.75, mAP@10 63.92, Rsub@1 76.73; 83 ms/query, gallery 183 s, peak 4.8 GiB.
+The strongest single retriever so far, above our fine-tuned BGE-VL-large (52.12 only after fine-tuning). Caveat: its training data (MMEB-train) likely includes CIRR *train*. That is the train split, not val.
+
+**Budget:** Qwen3-Emb cannot sit beside Qwen2-VL-2B under 4B (4.34B), so it *replaces* it, which drops the HyDE caption and the VLM re-ranker:
+
+| System | Params | R@1 | R@5 | R@10 | mAP@10 | Rsub@1 |
+|---|---|---|---|---|---|---|
+| Qwen2-VL caption + SigLIP block + BGE-VL-ft ×2, + re-rank (submitted, **0.7396**) | 3.958B | 58.77 | 86.06 | 92.75 | 70.49 | 81.56 |
+| **Qwen3-Emb + SigLIP (instr 3, Combiner 5) + BGE-VL-ft ×2 (weights 1/1.5/1.5/1.5)** | **3.877B** | **59.17** | **86.99** | **92.85** | **70.78** | 80.17 |
+| (over budget, for reference) the same + Qwen2-VL caption | 6.09B | 59.10 | 86.75 | 92.71 | 70.72 | 80.32 |
+
+The caption adds nothing once Qwen3-Emb is in, and the new system needs no generation at query time. Stage-1 latency is about 83 + 20 + 40 ms/query vs ~2.5 s with the VLM caption and re-rank. Submission: `outputs/public-q3emb`.
+Next: query-side LoRA on Qwen3-Emb (Agent L).
