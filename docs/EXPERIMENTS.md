@@ -103,3 +103,51 @@ The leaderboard gap (0.54 vs 0.70–0.76) is far larger than what training-free 
 Plan: a CLIP4Cir-style **Combiner** on **frozen** SigLIP2 features (reference image emb + instruction emb → query emb), trained on CIRR train (28,225 triplets) with full-gallery InfoNCE, under 50M params. Its score is blended with the training-free HyDE score. Keeping the training-free branch should protect transfer to PinPoint, whose domain (products, home decor) differs from CIRR's NLVR2 natural images.
 
 Train images: HF `clides/M-BEIR-CIRR-Images` (CIRR train images re-encoded as JPEG by M-BEIR, MIT; same file names as Codabench `train-data/images.csv`). Declared as external data. Model selection uses a held-out 5% of CIRR *train* (split by reference image), not the public val.
+
+## 7. Trained Combiner head (CIRR train, frozen SigLIP2), 2026-12-11
+
+Data: 16,939 CIRR train images from HF `pingzhili/nlvr2` (original NLVR2 images in parquet; the earlier per-file M-BEIR download hit HF 429 rate limits). 28,225 train triplets; 5% of them (1,413, split by reference image) held out as **train-dev** for epoch selection.
+Embedding train images: 822 s on the L4 (shared with a re-ranking job), float16. Instructions: 82 s.
+
+Combiner: 34.6M params; inputs = SigLIP2 ref-image emb + instruction emb; full-gallery InfoNCE, AdamW 1e-4, batch 256, 30 epochs, **130 s total training**, peak 1.09 GiB.
+
+| Epoch | train-dev R@1 | val R@1 | val R@5 | val R@10 | val R@50 |
+|---|---|---|---|---|---|
+| 0 (untrained) | 8.1 | 15.7 | 42.3 | 55.9 | 81.0 |
+| 1 | 22.2 | 39.7 | 70.5 | 80.3 | 94.6 |
+| 7 (best on val, not used) | 25.4 | 45.2 | 75.5 | 84.3 | 96.2 |
+| **14 (selected on train-dev)** | 26.2 | 43.6 | 74.5 | 84.1 | 96.3 |
+| 30 | 26.5 | 43.9 | 74.1 | 83.9 | 96.1 |
+
+The Combiner alone (R@1 43.6) already beats the whole training-free stage 1 (37.2). The loss keeps falling after epoch ~7 while val stays flat: mild overfitting, held in check by the frozen features.
+
+**Fusion with the training-free terms** (full val, grid image 0–0.2, instruction 0–4, combiner 0–8):
+
+| System | R@1 | R@5 | R@10 | R@50 | mAP@10 | Rsub@1 |
+|---|---|---|---|---|---|---|
+| Training-free (caption + 3.25·instr + 0.1·img) | 37.19 | 66.20 | 77.35 | 91.75 | 49.34 | 69.17 |
+| Combiner only | 43.63 | 74.48 | 84.14 | 96.32 | n/a | 69.86 |
+| **caption + 3·instr + 5·combiner** | **45.06** | **76.32** | **84.74** | **96.25** | **58.01** | **71.59** |
+
+The caption still adds +1.4 R@1 on top of the trained head, so the HyDE branch is complementary to the supervised one.
+
+## 8. Re-ranking trial (500 val queries, Qwen2-VL yes/no on top-20)
+
+| | R@1 | R@5 | R@10 | R@50 | mAP@10 | Rsub@1 |
+|---|---|---|---|---|---|---|
+| Stage 1 (training-free, 500 q) | 41.6 | 71.4 | 80.2 | 93.4 | 53.84 | 71.6 |
+| + VLM re-rank top-20 | **49.6** | **75.0** | **82.4** | 93.4 | **60.40** | **77.2** |
+
+Cost: 178 ms per (query, candidate) pair on the L4 (batch 16, max_pixels 200,704), so 3.6 s/query for the top 20. The full 4,181-query run is in progress.
+
+## 9. Extra composed-query retrievers (Agent E, zero-shot, small samples on RTX 5060)
+
+| Model | Params | License | N queries | R@1 | R@5 | R@10 |
+|---|---|---|---|---|---|---|
+| BAAI/BGE-VL-base | 0.15B | MIT | 300 | 50.0 | 76.7 | 89.0 |
+| BAAI/BGE-VL-large | 0.43B | MIT | 300 | 48.3 | 78.3 | 88.3 |
+| BGE-VL base + large (z-score fusion) | 0.58B | | 300 | 51.3 | 81.7 | n/a |
+| Alibaba-NLP/gme-Qwen2-VL-2B | 2.21B | Apache-2.0 | 50 | 34.0 | 58.0 | 72.0 |
+
+GME was dropped: it doesn't fit beside the VLM (5.56B total), and its paper lists CIRR among its training sets. BGE-VL is trained on MegaPairs (public, synthetic, no CIRR/PinPoint) and fits: Qwen2-VL 2.21 + SigLIP2 1.14 + Combiner 0.035 + BGE-VL-large 0.43 + BGE-VL-base 0.15 = **3.96B ≤ 4B**.
+Loading notes: BGE-VL's remote code crashes on transformers 5.27, so it is loaded as a plain `CLIPModel` (identical weights, query = normalize(text + image)). GME was re-implemented on the built-in Qwen2-VL class.
