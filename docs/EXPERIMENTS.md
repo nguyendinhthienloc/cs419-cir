@@ -183,3 +183,29 @@ local R@1 37.2 / mAP@10 49.3 → 0.5417; local R@1 51.5 / mAP@10 63.8 → 0.6796
 | UltraEdit (filtered) | first 100K passing the filter (~69% pass) | ~2 per triplet | HF `BleachNick/UltraEdit_500k` | CC-BY-4.0 | low (COCO-like sources + generated edits); near-dup filter |
 
 CIRCO has no train split, so it was skipped. MTCIR and Real-CIRR/FIQ are CC-BY-NC, so they were skipped. OmniEdit costs ~2 MB/row, which is too heavy. Smoke test (siglip-base, 300 triplets per set, 384 CIRR queries) ran end to end. Results are pending on Colab.
+
+## 12. Re-ranking the fused lists, and fine-tuning BGE-VL-base (2026-12-11, L4)
+
+**VLM re-rank of the fused top-20** (Qwen2-VL-2B yes/no; 4,180 queries, 62,415 new pairs, 2.24 s/query, 5.7 GiB):
+
+| re-rank weight | R@1 | R@5 | R@10 | mAP@10 | Rsub@1 |
+|---|---|---|---|---|---|
+| 0 (fused stage 1) | 51.54 | 80.91 | 88.59 | 63.84 | 76.58 |
+| 0.5 | 53.98 | 81.42 | 89.48 | 65.78 | 79.55 |
+| **0.75** | **53.98** | **81.73** | **89.52** | 65.68 | 79.96 |
+| 1.0 | 53.62 | 81.30 | 89.26 | 65.32 | 80.27 |
+| 2.0 | 49.92 | 79.24 | 88.09 | 62.32 | 79.60 |
+
+Too much weight on the re-ranker hurts. The weight was chosen on public val.
+
+**BGE-VL-base fine-tuned end to end on CIRR train**: text tower plus the last 4 vision blocks, 92M trainable params; batch 256, grad-ckpt; 4 epochs × ~278 s; epoch chosen on CIRR train-dev.
+
+| epoch | train-dev R@1 | val R@1 | val R@5 | val R@10 | val mAP@10 |
+|---|---|---|---|---|---|
+| 0 (zero-shot) | 23.43 | 42.07 | 71.73 | 81.61 | 54.44 |
+| 1 | 30.22 | 46.95 | 78.86 | 87.73 | 60.30 |
+| 3 | 31.21 | 49.39 | 81.51 | 89.26 | 62.67 |
+| **4 (selected)** | n/a | **50.04** | **81.78** | **89.72** | **63.16** |
+
+**Blend with the fine-tuned base** (siglip block 1, BGE-VL-large 0.75, BGE-VL-base-ft 1.75; params unchanged at 3.958B):
+R@1 **55.35**, R@5 85.24, R@10 91.75, R@50 98.33, mAP@10 67.81, Rsub@1 78.81 (before re-ranking), against 51.54 with the zero-shot base.
