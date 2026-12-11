@@ -232,3 +232,8 @@ VLM re-rank of the top 20 (new pairs scored in ~40 min):
 The optimal re-rank weight dropped from 0.75 to 0.5 as stage 1 got stronger.
 Submission: outputs/public-fused-ft-rr20-w0.5.
 The first extra-data embedding attempt (FashionIQ + LaSCo) hit CUDA OOM while sharing the GPU with the large fine-tune; it is to be rerun alone.
+
+Codabench (final blend + re-rank w 0.5): **overall 0.73955, 2nd place**. The server's detailed metrics match our local evaluation exactly:
+mAP@1/R@1 0.5877, R@5 0.8606, mAP@10 0.7049, R@10 0.9275, R@25 0.9684, R@50 0.9861, mAP@50 0.7081.
+No simple mean of the listed metrics reproduces overall_score exactly, so its formula stays undisclosed.
+History: 0.5417 → 0.6796 → 0.6963 → 0.7396.
