@@ -316,6 +316,9 @@ Takeaway for the report: extra data helps the *weaker* component. Once strong fi
 | 5 | BGE-VL-large/base fine-tuned on CIRR + re-rank (w 0.5) | 58.8 | 70.5 | **0.7396 (2nd)** |
 | 6 | Qwen3-Emb (zero-shot) + SigLIP (instr 3, Combiner 5) + BGE-VL-ft ×2 (no VLM, 3.877B) | 59.2 | 70.8 | **0.7435** |
 | 7 | Qwen3-Emb (query-side LoRA, ep 1) + SigLIP (0,0,3,5) + BGE-VL-ft ×2 (w 1/2.5/2/2, 3.894B) | **60.73** | **71.85** | **0.7534** |
+| 8 | Sub #7 + SigLIP2 explicit negation subtraction ($\lambda=0.50$, 0 extra params, 3.894B) | **60.75** | **71.87** | **0.7537** |
+| 9 | Qwen3-Emb (LLM+Vision LoRA `job_vis`, ep 1) + SigLIP (0,0,3,5) + BGE-VL-ft ×2 (w 1/1.5/1.5/2.5, 3.900B) | 60.13 | 71.74 | 0.7517 |
+| 10 | Qwen3-Emb (`llm-s1200`) + 5-ep BGE-VL-large-ft + BGE-VL-base-ft + SigLIP (0,0,3,5) + neg $\lambda=0.50$ (w 1/1.5/1.5/1.5, 3.894B) | **60.92** | **72.16** | **0.7558** |
 
 ## 18. Query-side LoRA on Qwen3-VL-Embedding-2B (2026-12-12, L4)
 
@@ -330,6 +333,17 @@ Query-side LLM LoRA (`r=16, alpha=32`, 17.43M trainable params, frozen base gall
 **Ensemble fusion (`fuse_extra.py`, full val 4,181 queries):**
 - **Full 4-model blend** (`siglip(0,0,3,5)=1, bge-vl-large-ft=2.5, bge-vl-base-ft=2, qwen3-vl-emb-2b-ft=2`, **3.894B**): **R@1 60.73**, R@5 87.54, R@10 92.97, R@25 97.42, R@50 98.88, **mAP@10 71.85**, mAP@50 72.19, Rsub@1 81.10 (`outputs/public-q3emb-ft/submission.zip`).
 - **No-SigLIP2 ablation** (`bge-vl-large-ft=1, bge-vl-base-ft=2.5, qwen3-vl-emb-2b-ft=2.5`, 2.723B): R@1 58.77, R@5 87.04, R@10 92.94, R@50 98.83, mAP@10 70.69. Dropping SigLIP2+Combiner costs **-1.96 R@1**, proving it remains strongly complementary.
+- **Vision + LLM LoRA ablation (`--lora-vision`, 23.72M trainable params = 17.43M LLM + 6.29M vision, 1 ep = 838 steps, 12,475 s on L4, peak 10.33 GiB):**
+  - Selected step 800 (`dev R@1 36.02`): solo val R@1 54.68, **R@5 83.98** (+0.24 vs LLM-only), **R@10 91.01**, **mAP@10 67.20** (+0.07); step 838 reached solo val R@1 54.72 / R@5 84.00 / mAP@10 67.23.
+  - In the 4-model blend (`1 / 1.5 / 1.5 / 2.5`, 3.900B): R@1 60.13–60.44, **R@5 87.92** (+0.38 vs Sub #7), **R@10 93.18** (+0.21), mAP@10 71.74–71.79, selection score 80.59 vs 80.61 (tie with LLM-only, while 1.6× slower to train).
+  - Naive factor-wise LoRA averaging (`0.5*(A1+A2), 0.5*(B1+B2)`) degraded solo R@1 to 53.77 (expected: cross-terms $B_1 A_2 + B_2 A_1$ across differently-rotated LoRA subspaces).
+- **2-epoch LLM-only LoRA (`qwen3-vl-emb-2b-lora-llm-ep2`, stopped early at step 1200 / 1.43 ep):**
+  - `dev R@1` peaked at step 800 (`36.80`), then eased at step 838 (`36.52`, solo val `55.01`) and step 1200 (`36.09`).
+  - Evaluating the extracted step-1200 adapter (`qwen3-vl-emb-2b-lora-llm-s1200`) gave our strongest single retriever and blend so far: solo val **R@1 54.89**, **R@5 84.38**, **R@10 91.17**, **mAP@10 67.30**, **Rsub@1 78.62**.
+  - Fused with 3-ep `BGE-VL-large-ft` + `BGE-VL-base-ft` + SigLIP2 (3.894B):
+    - weights `1 / 1.5 / 1.5 / 1.5`: **R@1 60.85**, R@5 87.71, R@10 93.18, **R@50 98.95**, **mAP@10 72.05**, Rsub@1 81.15.
+    - weights `1 / 2 / 1.5 / 2`: R@1 60.68, **R@5 87.85**, **R@10 93.21**, **R@50 98.95**, mAP@10 71.98, **Rsub@1 81.44** (selection score **80.79** vs Sub #7's 80.61).
+  - Step 800 (`llm-ep2-s800`) tied Sub #7 (`score 80.61`, `R@1 60.66`).
 
 ## 19. Option D: Ensemble-disagreement cascade & negation subtraction (2026-12-12, Colab CPU)
 
@@ -346,5 +360,39 @@ Query-side LLM LoRA (`r=16, alpha=32`, 17.43M trainable params, frozen base gall
   - $\lambda=0.30$: R@1 **50.81**, R@5 **81.45** (+1.61), R@50 **98.39**, mAP@10 63.34, Rsub@1 72.58
   - $\lambda=0.50$: R@1 **50.81** (+0.81), R@5 80.64, R@50 **98.39** (+0.81), mAP@10 **63.46** (+0.83), Rsub@1 **73.39** (+0.81)
   - $\lambda=1.00$: R@1 49.19, R@5 81.45, mAP@10 62.96, Rsub@1 **75.00** (+2.42)
+
+## 20. 5-epoch BGE-VL-large & Qwen3-VL-Reranker-2B ablation (2026-12-13, L4)
+
+- **5-epoch `BGE-VL-large` on CIRR train** (`--batch 64 --grad-ckpt`, 419 steps/ep × 5, 6,118 s train, peak 8.62 GiB):
+  - Dev-selected Epoch 5 (`dev score 56.08`): solo val R@1 51.95, **R@5 83.14** (+0.41 vs 3-ep), **R@10 90.96** (+0.55), **R@50 98.23**, mAP@10 65.08.
+  - Fused with `llm-s1200` + `bge-vl-base-ft` + SigLIP2 `0,0,3,5` (`1 / 1.5 / 1.5 / 1.5`) + SigLIP2 negation subtraction ($\lambda=0.50$, 3.894B): **R@1 60.92, R@5 87.68, R@10 93.35, R@50 98.92, mAP@10 72.16, Rsub@1 81.39** → Codabench Sub #10 **0.7558** (new best).
+- **Zero-shot `Qwen/Qwen3-VL-Reranker-2B` (2.128B, Apache-2.0) on 500 CIRR val queries** (top-20 of 3-retriever stage-1 `SigLIP2 + BGE-VL-ft ×2` = 1.749B, **3.877B total ≤ 4B**; 118 ms/pair = 2.34 s/q, 1.5× faster than Qwen2-VL-2B):
+  - Stage-1 (w=0.00): R@1 57.00, R@5 88.20, R@10 94.60, mAP@10 70.11, Rsub@1 78.20
+  - **w=0.25:** **R@1 58.80** (+1.80), R@5 89.20, R@10 95.40, mAP@10 71.61, **Rsub@1 79.20** (+1.00)
+  - **w=0.50:** R@1 58.40, **R@5 89.60** (+1.40), **R@10 95.40**, **mAP@10 71.84** (+1.73), Rsub@1 78.80
+  - Takeaway: strong zero-shot lift (+1.80 R@1 / +1.73 mAP@10), confirming its value for zero-shot PinPoint reranking, but still below our fine-tuned `Qwen3-VL-Embedding-2B` (`llm-s1200`) on CIRR at 20× higher latency.
+
+## 21. Cross-domain PinPoint-proxy evaluation on FashionIQ val (2026-12-13, L4)
+
+Evaluated our 4-model ensemble (3.894B) on **FashionIQ val** (6,014 queries across dress/shirt/toptee, 8,582 product images; zero PinPoint data touched) to test cross-domain transfer and tune PinPoint-safe fusion weights:
+
+| Model / Blend | R@1 | R@5 | R@10 | R@50 | mAP@10 |
+|---|---|---|---|---|---|
+| SigLIP2 Combiner only | 19.62 | 36.45 | 44.65 | 64.72 | 26.86 |
+| SigLIP2 `(0,0,3,5)` (CIRR weights) | 18.14 | 34.29 | 42.73 | 63.40 | 25.16 |
+| BGE-VL-large-ft (5ep, CIRR-only) | 10.53 | 22.10 | 27.80 | 47.52 | 15.39 |
+| BGE-VL-base-ft (CIRR 0.7 + FIQ 0.3) | 11.96 | 26.57 | 34.52 | 56.09 | 18.17 |
+| Qwen3-VL-Emb-2B-ft (`llm-s1200`, CIRR-only) | 18.41 | 35.82 | 44.83 | 66.40 | 25.93 |
+| Blend: Sub #7 CIRR weights (`1/2.5/2/2`) | 22.91 | 40.44 | 48.80 | 69.49 | 30.49 |
+| Blend: Sub #10 CIRR weights (`1/1.5/1.5/1.5`) | 24.24 | 41.82 | 50.63 | 70.73 | 31.87 |
+| Blend: Sub #10 + neg $\lambda=0.50$ (628 neg queries) | 24.23 | 42.02 | 50.73 | 70.82 | 31.93 |
+| **Blend: Cross-domain (`1/1/1/2`)** | **24.53** | **43.10** | **51.83** | **72.15** | **32.54** |
+
+Key findings for PinPoint:
+- **CIRR text-bias hurts cross-domain:** adding `3*instr` to SigLIP2 Combiner drops FashionIQ val R@1 by **-1.48** (`19.62 → 18.14`) and mAP@10 by **-1.70**.
+- **CIRR-only full fine-tuning overfits:** `BGE-VL-base-ft (CIRR+FIQ)` beats the 3× larger CIRR-only `BGE-VL-large-ft` by **+6.72 R@10 / +2.78 mAP@10** on FashionIQ val.
+- **Query-side LoRA on Qwen3-Emb (`llm-s1200`) preserves cross-domain strength** (`44.83 R@10, 66.40 R@50`), and the 4-model ensemble lifts mAP@10 by **+5.68** over the best single model (`26.86 → 32.54`).
+- **Explicit negation subtraction ($\lambda=0.50$)** also transfers positively to FashionIQ val (`628` negation queries: R@5 `+0.20`, R@10 `+0.10`, mAP@10 `+0.06` across all 6,014 queries).
+- FashionIQ val gallery embeddings cached to Drive (`cache/fiq_val_demo/`) for Option D's live Edit-to-Search product demo.
 
 Biggest gains: the trained head and BGE-VL (+0.138), then fine-tuning BGE-VL (+0.043). Re-ranking added +0.017; replacing Qwen2-VL with zero-shot Qwen3-VL-Embedding-2B added +0.004 while dropping query latency by ~15×; query-side LoRA on Qwen3-VL-Embedding-2B added another +1.56 R@1 / +1.07 mAP@10 locally.
