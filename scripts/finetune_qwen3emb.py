@@ -322,6 +322,8 @@ def build_parser():
     ap.add_argument("--bank-batch", type=int, default=16, help="images per forward when encoding target banks")
     ap.add_argument("--eval-batch", type=int, default=16)
     ap.add_argument("--eval-every", type=int, default=0, help="also evaluate every N optimiser steps (0 = epochs)")
+    ap.add_argument("--save-every", type=int, default=100, help="save resumable checkpoint every N steps (0 = off)")
+    ap.add_argument("--resume", action="store_true", help="resume from <out>/checkpoint.pt if present")
     ap.add_argument("--log-every", type=int, default=20)
     ap.add_argument("--select", default="R@1", choices=["R@1", "score"], help="train-dev selection metric")
     ap.add_argument("--seed", type=int, default=0)
@@ -479,7 +481,6 @@ def main(argv=None):
         f"{'learnable, init ' if a.learn_temp else ''}{a.tau}; warmup {warm}/{total} steps")
 
     sampler = MixedBatches(sizes, a.micro_batch, probs, total * accum, a.seed)  # one set per micro-batch
-    train_dl = loader(None, QueryCollate(penc, sets), a.micro_batch, a.workers, sampler=sampler)
 
     # --- train --------------------------------------------------------------------------------------------
     config = dict(vars(a))
@@ -487,8 +488,67 @@ def main(argv=None):
                   warmup_steps=warm, accum=accum, target_regex=lora_target_regex(a.lora_vision),
                   set_probs={qs.name: round(float(p), 4) for qs, p in zip(sets, probs)})
     out.mkdir(parents=True, exist_ok=True)
+    ckpt_path = out / "checkpoint.pt"
     hist, best, best_step, best_m = [], -1.0, None, None
-    t_train = 0.0
+    step, run_loss, run_n, t_train = 0, 0.0, 0, 0.0
+
+    def save_checkpoint(cur_step: int):
+        tmp = ckpt_path.with_suffix(".pt.tmp")
+        lora_state = {k: v.detach().cpu() for k, v in pm.state_dict().items() if "lora_" in k}
+        state = {
+            "step": cur_step,
+            "lora_state": lora_state,
+            "log_scale": log_scale.detach().cpu(),
+            "opt": opt.state_dict(),
+            "sched": sched.state_dict(),
+            "rng": {
+                "python": random.getstate(),
+                "numpy": np.random.get_state(),
+                "torch": torch.get_rng_state(),
+                "cuda": torch.cuda.get_rng_state_all() if cuda else None,
+            },
+            "best": best, "best_step": best_step, "best_m": best_m,
+            "hist": hist, "t_train": t_train, "run_loss": run_loss, "run_n": run_n,
+        }
+        torch.save(state, tmp)
+        os.replace(tmp, ckpt_path)
+        log(f"  checkpoint saved (step {cur_step}/{total}) -> {ckpt_path}")
+
+    resumed = False
+    if a.resume and ckpt_path.exists():
+        ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        missing, unexpected = pm.load_state_dict(ck["lora_state"], strict=False)
+        if unexpected:
+            raise RuntimeError(f"unexpected keys in checkpoint lora_state: {unexpected[:5]}")
+        with torch.no_grad():
+            log_scale.copy_(ck["log_scale"].to(dev_t))
+        opt.load_state_dict(ck["opt"])
+        sched.load_state_dict(ck["sched"])
+        random.setstate(ck["rng"]["python"])
+        np.random.set_state(ck["rng"]["numpy"])
+        torch.set_rng_state(ck["rng"]["torch"])
+        if cuda and ck["rng"].get("cuda") is not None:
+            try:
+                torch.cuda.set_rng_state_all(ck["rng"]["cuda"])
+            except Exception as e:
+                log(f"WARNING: could not restore CUDA RNG state ({e}); continuing")
+        step = int(ck["step"])
+        best, best_step, best_m = ck["best"], ck["best_step"], ck["best_m"]
+        hist = list(ck["hist"])
+        t_train = float(ck["t_train"])
+        run_loss, run_n = float(ck.get("run_loss", 0.0)), int(ck.get("run_n", 0))
+        resumed = True
+        log(f"resumed from {ckpt_path} at step {step}/{total} (best_step={best_step}, best={best:.3f}, "
+            f"t_train={t_train:.0f}s)")
+
+    if resumed and step > 0:
+        # Advance deterministic sampler to the exact micro-batch after `step` (immune to DataLoader prefetching)
+        sampler.steps = min(step, total) * accum
+        for _ in sampler:
+            pass
+    remaining = max(0, total - step)
+    sampler.steps = remaining * accum
+    train_dl = loader(None, QueryCollate(penc, sets), a.micro_batch, a.workers, sampler=sampler) if remaining else []
     if cuda:
         torch.cuda.reset_peak_memory_stats()
 
@@ -502,31 +562,31 @@ def main(argv=None):
                 "gpu": gpu_name(), "final": final, "history": hist,
                 "smoke_trained_on_val": a.train_source == "val"}
 
-    def evaluate_all(step: int, loss: float | None):
+    def evaluate_all(cur_step: int, loss: float | None):
         nonlocal best, best_step, best_m
         t = time.time()
         m = {k: run_eval(enc, penc, es, a.eval_batch, a.workers) for k, es in evals.items()}
         ev_s = time.time() - t
-        hist.append({"step": step, "epoch": round(step / steps_ep, 3), "loss": loss,
+        hist.append({"step": cur_step, "epoch": round(cur_step / steps_ep, 3), "loss": loss,
                      "scale": round(float(log_scale.exp()), 3), "lr": sched.get_last_lr()[0],
                      "train_seconds": round(t_train, 1), "eval_seconds": round(ev_s, 1), **m})
-        parts = [f"step {step} (ep {step / steps_ep:.2f})", f"loss {loss:.4f}" if loss is not None else "loss -"]
+        parts = [f"step {cur_step} (ep {cur_step / steps_ep:.2f})", f"loss {loss:.4f}" if loss is not None else "loss -"]
         for k, cols in (("dev", DEV_COLS), ("val", VAL_COLS)):
             if k in m:
                 parts.append(k + " " + " ".join(f"{c}={m[k].get(c, float('nan')):.2f}" for c in cols))
         log(" | ".join(parts) + f" | eval {ev_s:.0f}s")
-        sc = m[select_on][a.select] if select_on else float(step)
+        sc = m[select_on][a.select] if select_on else float(cur_step)
         if sc > best:
-            best, best_step, best_m = sc, step, m
+            best, best_step, best_m = sc, cur_step, m
             pm.save_pretrained(out)
             write_json(out / "finetune.json", meta(False))
             log(f"  new best ({select_on} {a.select} {sc:.2f}): adapter saved -> {out}")
         enc.model.train()
 
-    if not a.no_eval0 and evals:
+    if not resumed and not a.no_eval0 and evals:
         evaluate_all(0, None)
     enc.model.train()
-    step, micro, run_loss, run_n, win_loss, win_n = 0, 0, 0.0, 0, 0.0, 0
+    micro, win_loss, win_n = 0, 0.0, 0
     t0 = time.time()
     opt.zero_grad(set_to_none=True)
     for inputs, labels, mr, mc, s in train_dl:
@@ -558,12 +618,17 @@ def main(argv=None):
                 f"peak {torch.cuda.max_memory_allocated() / GIB if cuda else 0:.2f} GiB")
             win_loss, win_n = 0.0, 0
         at_epoch = step % steps_ep == 0
-        if evals and (step == total or at_epoch or (a.eval_every and step % a.eval_every == 0)):
+        need_eval = evals and (step == total or at_epoch or (a.eval_every and step % a.eval_every == 0))
+        need_ckpt = a.save_every and (step % a.save_every == 0 or step == total)
+        if need_eval or need_ckpt:
             if cuda:
                 torch.cuda.synchronize()
             t_train += time.time() - t0
-            evaluate_all(step, run_loss / max(run_n, 1))
-            run_loss, run_n = 0.0, 0
+            if need_eval:
+                evaluate_all(step, run_loss / max(run_n, 1))
+                run_loss, run_n = 0.0, 0
+            if need_ckpt:
+                save_checkpoint(step)
             t0 = time.time()
         if step >= total:
             break

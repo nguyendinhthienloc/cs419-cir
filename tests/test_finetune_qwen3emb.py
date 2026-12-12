@@ -142,3 +142,22 @@ def test_ft_registration_and_shared_gallery_settings(monkeypatch, tmp_path):
     assert ft != base and er.index_settings(ft) == er.index_settings(base)  # same gallery cache, new queries
     (tmp_path / er.ADAPTER_FILE).write_bytes(b"y" * 100)
     assert er.settings_for("qwen3-vl-emb-2b-ft", "cuda", a)["adapter_weights"] != ft["adapter_weights"]
+
+
+def test_sampler_fast_forward_is_exact():
+    probs = np.array([0.7, 0.3])
+    s_full = fq.MixedBatches([10, 8], 3, probs, 10, seed=42)
+    full = list(s_full)
+    s_res = fq.MixedBatches([10, 8], 3, probs, 10, seed=42)
+    s_res.steps = 4
+    for _ in s_res:
+        pass
+    s_res.steps = 6
+    assert list(s_res) == full[4:]
+
+
+def test_parser_resume_and_save_every():
+    a = fq.build_parser().parse_args(["--resume", "--save-every", "50"])
+    assert a.resume is True and a.save_every == 50
+    b = fq.build_parser().parse_args([])
+    assert b.resume is False and b.save_every == 100
