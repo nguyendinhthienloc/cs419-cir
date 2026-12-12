@@ -1,0 +1,13 @@
+\section{Related Work}
+
+\paragraph{Training-Free and HyDE-Style CIR.}
+Hypothetical Document Embeddings (HyDE)~\cite{gao2023hyde} generates a hypothetical target document from a query before dense retrieval. CIReVL~\cite{karthik2024cirevl} adapts this paradigm to zero-shot CIR by captioning the reference image and rewriting the caption with the modification text into a description of the target image, which is then matched against gallery images via CLIP~\cite{radford2021clip}. Vision-language models (VLMs) such as Qwen2-VL~\cite{wang2024qwen2vl} and Qwen3-VL~\cite{bai2025qwen3vl} allow direct image-and-instruction-to-target-caption generation in a single pass.
+
+\paragraph{Supervised Composed Retrieval and Combiners.}
+Supervised CIR methods learn a multimodal fusion function from triplets $(I_r, T_m, I_t)$ using contrastive InfoNCE loss~\cite{oord2018cpc}. CLIP4Cir~\cite{baldrati2022clip4cir,baldrati2023clip4cir} trains a lightweight Combiner network over frozen CLIP features, followed by optional backbone fine-tuning. More recent universal multimodal embedders train directly on large-scale composed retrieval pairs: BGE-VL~\cite{zhou2025megapairs} leverages the synthetic MegaPairs corpus, GME~\cite{zhang2025gme} and MM-Embed~\cite{lin2025mmembed} adapt MLLMs for multimodal embeddings, and Qwen3-VL-Embedding~\cite{li2026qwen3vlembedding} provides a strong 2B-parameter instruction-following multimodal encoder.
+
+\paragraph{Datasets and Domain Transfer.}
+Standard CIR benchmarks include CIRR~\cite{liu2021cirr} (built on NLVR2~\cite{suhr2019nlvr2} natural images), FashionIQ~\cite{wu2021fashioniq} (e-commerce apparel), LaSCo~\cite{levy2024lasco} (derived from COCO~\cite{lin2014coco}), and synthetic edit datasets such as UltraEdit~\cite{zhao2024ultraedit}. PinPoint~\cite{mahadev2026pinpoint} highlights failure modes of CIRR-trained models on real-world product and home-decor queries, including multi-image references, negation, and hard negatives, and shows that deeper VLM re-ranking significantly reduces false positives.
+
+\paragraph{Score Fusion and VLM Re-Ranking.}
+Combining heterogeneous retrievers via per-query z-score normalization and weighted summation (CombSUM)~\cite{fox1994combsum,montague2001zscore} is a robust, calibration-free fusion baseline. Pointwise relevance scoring with generative models---analogous to MonoT5~\cite{nogueira2020monot5}---can be instantiated with a VLM by computing the log-odds of ``Yes'' vs.\ ``No'' tokens for candidate target images, and accelerated via margin-based early-exit cascades.

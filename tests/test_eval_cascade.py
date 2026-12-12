@@ -88,3 +88,17 @@ def test_main_writes_table_and_plot(tmp_path, monkeypatch):
 def test_main_missing_files(tmp_path):
     with pytest.raises(SystemExit):
         ec.main(["--stage1", str(tmp_path / "nope.json"), "--rerank", str(tmp_path / "nope.jsonl")])
+
+
+def test_ensemble_agreement_and_hybrid():
+    # q0: both retrievers rank candidate 0 first -> agree = 1.0
+    # q1: retriever 0 ranks cand 0 first (r=0 -> 1.0), retriever 1 ranks cand 0 fourth (r=3 -> 0.25) -> agree = 0.625
+    qids = ["q0", "q1"]
+    top1 = {"q0": 0, "q1": 0}
+    m0 = np.array([[5.0, 2.0, 1.0, 0.0], [5.0, 4.0, 3.0, 2.0]])
+    m1 = np.array([[4.0, 1.0, 0.5, 0.0], [1.0, 4.0, 3.0, 2.0]])
+    ag = ec.ensemble_agreement(top1, [m0, m1], qids)
+    assert ag["q0"] == pytest.approx(1.0)
+    assert ag["q1"] == pytest.approx(0.625)
+    hy = ec.hybrid_confidence({"q0": 3.0, "q1": 1.0}, ag, alpha=0.5)
+    assert hy["q0"] > hy["q1"]

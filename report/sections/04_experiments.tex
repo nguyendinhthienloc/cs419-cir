@@ -1,0 +1,93 @@
+\section{Experiments}
+
+\subsection{Datasets and External Data Declaration}
+Table~\ref{tab:datasets} declares all datasets used during development. \textbf{PinPoint~\cite{mahadev2026pinpoint} was never used for training, validation, or hyperparameter tuning.} All external training sets were filtered against CIRR val using a SigLIP2 near-duplicate threshold ($\cos \ge 0.95$), removing 1 overlapping image from LaSCo and 0 from UltraEdit.
+
+\begin{table}[t]
+\centering
+\caption{Declared public datasets used for training and validation.}
+\label{tab:datasets}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}llrrl@{}}
+\toprule
+\textbf{Dataset} & \textbf{Split / Role} & \textbf{Queries} & \textbf{Images} & \textbf{License} \\
+\midrule
+CIRR~\cite{liu2021cirr} & Train (95\% / 5\% dev) & 28,225 & 16,939 & NLVR2~\cite{suhr2019nlvr2} \\
+CIRR~\cite{liu2021cirr} & Public test (val) & 4,181 & 2,297 & NLVR2 \\
+FashionIQ~\cite{wu2021fashioniq} & Extra train & 17,977 & 25,136 & CDLA / Res. \\
+LaSCo~\cite{levy2024lasco} & Extra train (ablation) & 359,077 & 81,652 & MIT / COCO~\cite{lin2014coco} \\
+UltraEdit~\cite{zhao2024ultraedit} & Extra train (subset) & 30,000 & 50,130 & CC-BY-4.0 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Progression on CIRR Val and Codabench}
+Table~\ref{tab:progression} summarizes our end-to-end progression across all Codabench public-phase submissions. Our local evaluation (\texttt{cir/metrics.py}) matches the Codabench scoring server to all 4 decimal places.
+
+\begin{table*}[t]
+\centering
+\caption{System progression on CIRR val (4,181 queries, 2,297 gallery images) and Codabench public leaderboard.}
+\label{tab:progression}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}clrrrrrr@{}}
+\toprule
+\textbf{Sub.} & \textbf{System Configuration} & \textbf{Params} & \textbf{R@1} & \textbf{R@5} & \textbf{R@10} & \textbf{mAP@10} & \textbf{Codabench} \\
+\midrule
+\#2 & Training-free: Qwen2-VL caption + SigLIP2 (1 / 0.1 / 3.25) & 3.345B & 37.19 & 66.20 & 77.35 & 49.34 & 0.5417 \\
+\#3 & + Trained Combiner + zero-shot BGE-VL (base \& large) & 3.958B & 51.54 & 80.91 & 88.59 & 63.84 & 0.6796 \\
+\#4 & + Qwen2-VL top-20 pointwise re-rank ($w{=}0.75$) & 3.958B & 53.98 & 81.73 & 89.52 & 65.68 & 0.6963 \\
+\#5 & Fine-tuned BGE-VL (base \& large) + top-20 re-rank ($w{=}0.5$) & 3.958B & 58.77 & 86.06 & 92.75 & 70.49 & 0.7396 \\
+\#6 & Qwen3-Emb (zero-shot) + SigLIP2 + BGE-VL-ft $\times$2 (no VLM) & 3.877B & 59.17 & 86.99 & 92.85 & 70.78 & 0.7435 \\
+\#7 & \textbf{Qwen3-Emb (query-side LoRA) + SigLIP2 + BGE-VL-ft $\times$2} & \textbf{3.894B} & \textbf{60.73} & \textbf{87.54} & \textbf{92.97} & \textbf{71.85} & \textbf{0.7534} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\subsection{Key Ablations}
+
+\paragraph{Training-Free Signal Ablation (500 val queries).}
+On CIRR, raw modification text alone achieves 36.4\% R@1 with SigLIP2, compared to 23.6\% for the generated HyDE caption alone and 7.0\% for reference-image similarity alone. Combining caption + $3.25\times$ instruction + $0.1\times$ reference image reaches 41.6\% R@1 (+5.2 over instruction only), confirming that the HyDE caption preserves reference context while the raw text anchors the requested edit.
+
+\paragraph{Individual Fine-Tuned Retrievers (Full Val, 4,181 queries).}
+Table~\ref{tab:single} isolates the effect of fine-tuning each composed retriever on CIRR train (epoch selected on CIRR train-dev).
+
+\begin{table}[t]
+\centering
+\caption{Single-model CIRR val retrieval before and after fine-tuning.}
+\label{tab:single}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Model} & \textbf{R@1} & \textbf{R@5} & \textbf{R@10} & \textbf{mAP@10} \\
+\midrule
+Combiner head (CIRR only) & 43.63 & 74.48 & 84.14 & --- \\
+Combiner head (CIRR + FIQ) & 44.97 & 75.32 & 84.55 & --- \\
+Combiner head (CIRR + UltraEdit) & 45.01 & 74.96 & 84.31 & --- \\
+\midrule
+BGE-VL-base (zero-shot) & 42.12 & 71.70 & 81.61 & 54.46 \\
+BGE-VL-base (FT, CIRR) & 50.04 & 81.78 & 89.72 & 63.16 \\
+BGE-VL-base (FT, CIRR+FIQ) & 49.68 & 81.66 & 89.60 & 63.03 \\
+\midrule
+BGE-VL-large (zero-shot) & 42.74 & 73.43 & 82.64 & 55.66 \\
+BGE-VL-large (FT, CIRR) & 52.12 & 82.73 & 90.41 & 65.11 \\
+\midrule
+Qwen3-VL-Emb-2B (zero-shot) & 51.28 & 81.22 & 88.93 & 63.92 \\
+Qwen3-VL-Emb-2B (LoRA, ep 1) & 54.68 & 83.74 & 90.91 & 67.13 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\paragraph{Extra Training Data Takeaway.}
+Adding FashionIQ or UltraEdit lifts the weaker Combiner head alone by +1.4 R@1, whereas in the full blend with fine-tuned BGE-VL retrievers the CIRR val score ties (56.97 vs.\ 56.92). LaSCo slightly degraded performance. We retain the CIRR+FashionIQ BGE-VL-base checkpoint for stronger product/fashion coverage on PinPoint.
+
+\subsection{Computational Efficiency Diagnostics}
+All timings were measured on a single Google Colab Pro NVIDIA L4 (23~GB VRAM, PyTorch 2.14, \texttt{bf16})~\cite{paszke2019pytorch}. Offline indexing of the 2,297 CIRR val images takes 79~s for SigLIP2 (3.60~GiB), 35~s for BGE-VL-base (0.91~GiB), 53~s for BGE-VL-large (1.86~GiB), and 183~s for Qwen3-VL-Embedding-2B (4.80~GiB). At query time, the VLM stack (\#5) requires $\sim 2.5$~s/query (293~ms captioning + 2,240~ms top-20 re-ranking, peak 5.7~GiB), whereas the No-VLM Qwen3-Emb stack (\#6) requires only \textbf{$\sim 143$~ms/query} (83~ms Qwen3-Emb + 24~ms BGE-large + 16~ms BGE-base + 20~ms SigLIP2/Combiner; peak 4.8~GiB)---a \textbf{$17\times$ speedup} with higher retrieval accuracy.

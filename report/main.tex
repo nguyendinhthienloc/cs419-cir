@@ -1,0 +1,47 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.75in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+
+\setlength{\columnsep}{0.25in}
+
+\title{\textbf{Parameter-Efficient Composed Image Retrieval under a 4B Budget:\\
+From Training-Free HyDE to Fine-Tuned Multimodal Ensembles}}
+
+\author{
+  \textbf{Nguyen Dinh Thien Loc}\textsuperscript{1}\thanks{First author.} \quad [Teammates, if any]\\
+  \textsuperscript{1}CS419 -- Introduction to Information Retrieval (24APCS, Fall 2026)\\
+  \small\url{https://github.com/nguyendinhthienloc/cs419-cir}
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Composed Image Retrieval (CIR) searches an image gallery using a reference image (or multiple images) paired with a natural-language modification query. Under the CS419 competition constraints---strictly open-weight models, a hard 4-billion total parameter budget across the entire pipeline, no proprietary APIs, and zero training or tuning on the private PinPoint benchmark---we systematically explore and evaluate retrieval architectures on CIRR. Starting from a training-free Hypothetical Document Embeddings (HyDE / CIReVL) baseline with Qwen2-VL-2B and SigLIP2-SO400M (0.5417 Codabench overall score, 37.2\% R@1), we progressively introduce a CLIP4Cir-style Combiner head on frozen SigLIP2 features, zero-shot and fine-tuned BGE-VL retrievers, pointwise VLM re-ranking, and finally a query-side LoRA fine-tuned Qwen3-VL-Embedding-2B retriever. Our score-level z-normalized ensemble reaches 0.7534 overall score (60.73\% R@1, 71.85\% mAP@10, 98.88\% R@50) at 3.894B parameters with query-side LoRA fine-tuned Qwen3-VL-Embedding-2B and 15$\times$ lower query latency than VLM re-ranking. We further contribute an uncertainty-gated re-ranking cascade that recovers full re-ranker quality at half the VLM cost and an interactive multi-turn Edit-to-Search demo supporting multi-image queries and negation.
+\end{abstract}
+
+\input{sections/01_introduction}
+\input{sections/02_related_work}
+\input{sections/03_methodology}
+\input{sections/04_experiments}
+\input{sections/05_bonus_and_analysis}
+\input{sections/06_conclusion_and_disclosure}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

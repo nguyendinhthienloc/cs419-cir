@@ -314,5 +314,21 @@ Takeaway for the report: extra data helps the *weaker* component. Once strong fi
 | 3 | + trained head + zero-shot BGE-VL-large/base | 51.5 | 63.8 | 0.6796 |
 | 4 | + Qwen2-VL re-rank of the top 20 (w 0.75) | 54.0 | 65.7 | 0.6963 |
 | 5 | BGE-VL-large/base fine-tuned on CIRR + re-rank (w 0.5) | 58.8 | 70.5 | **0.7396 (2nd)** |
+| 6 | Qwen3-Emb (zero-shot) + SigLIP (instr 3, Combiner 5) + BGE-VL-ft ×2 (no VLM, 3.877B) | 59.2 | 70.8 | **0.7435** |
+| 7 | Qwen3-Emb (query-side LoRA, ep 1) + SigLIP (0,0,3,5) + BGE-VL-ft ×2 (w 1/2.5/2/2, 3.894B) | **60.73** | **71.85** | **0.7534** |
 
-Biggest gains: the trained head and BGE-VL (+0.138), then fine-tuning BGE-VL (+0.043). Re-ranking added +0.017.
+## 18. Query-side LoRA on Qwen3-VL-Embedding-2B (2026-12-12, L4)
+
+Query-side LLM LoRA (`r=16, alpha=32`, 17.43M trainable params, frozen base gallery bank, fixed $\tau=0.03$, batch 32, 1 epoch = 838 steps, resumable every 50 steps; 7,584 s train, peak 8.43 GiB on L4):
+- Step 0 (zero-shot): dev R@1 31.92, val R@1 51.28, mAP@10 63.92
+- Step 200 (ep 0.24): dev R@1 34.89, val R@1 52.79, mAP@10 65.37
+- Step 400 (ep 0.48): dev R@1 34.96, val R@1 54.34, mAP@10 66.74
+- Step 600 (ep 0.72): dev R@1 36.45, val R@1 54.48, mAP@10 67.05
+- Step 800 (ep 0.95): dev R@1 36.59, val R@1 54.65, mAP@10 67.14
+- **Step 838 (ep 1.00, selected on dev R@1 36.66):** solo val **R@1 54.68**, R@5 83.74, R@10 90.91, R@50 98.25, **mAP@10 67.13**, Rsub@1 78.45 (112.6 ms/query, peak 5.15 GiB).
+
+**Ensemble fusion (`fuse_extra.py`, full val 4,181 queries):**
+- **Full 4-model blend** (`siglip(0,0,3,5)=1, bge-vl-large-ft=2.5, bge-vl-base-ft=2, qwen3-vl-emb-2b-ft=2`, **3.894B**): **R@1 60.73**, R@5 87.54, R@10 92.97, R@25 97.42, R@50 98.88, **mAP@10 71.85**, mAP@50 72.19, Rsub@1 81.10 (`outputs/public-q3emb-ft/submission.zip`).
+- **No-SigLIP2 ablation** (`bge-vl-large-ft=1, bge-vl-base-ft=2.5, qwen3-vl-emb-2b-ft=2.5`, 2.723B): R@1 58.77, R@5 87.04, R@10 92.94, R@50 98.83, mAP@10 70.69. Dropping SigLIP2+Combiner costs **-1.96 R@1**, proving it remains strongly complementary.
+
+Biggest gains: the trained head and BGE-VL (+0.138), then fine-tuning BGE-VL (+0.043). Re-ranking added +0.017; replacing Qwen2-VL with zero-shot Qwen3-VL-Embedding-2B added +0.004 while dropping query latency by ~15×; query-side LoRA on Qwen3-VL-Embedding-2B added another +1.56 R@1 / +1.07 mAP@10 locally.

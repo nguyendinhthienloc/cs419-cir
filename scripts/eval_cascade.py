@@ -49,6 +49,49 @@ def margins(s1: dict) -> dict[str, float]:
     return out
 
 
+def ensemble_agreement(top1_idx: dict[str, int], source_score_matrices: list[np.ndarray],
+                       qids: list[str]) -> dict[str, float]:
+    """Mean reciprocal rank agreement of the fused top-1 candidate across M individual retrievers.
+    For each query q and retriever m, r_m = number of gallery items scoring strictly higher than top1(q).
+    agree(q) = mean_m(1 / (1 + r_m)) in (0, 1]. Higher = retrievers agree (confident); lower = disagree."""
+    m_cnt = len(source_score_matrices)
+    if m_cnt == 0:
+        return {q: float("inf") for q in qids}
+    out = {}
+    for i, q in enumerate(qids):
+        j = top1_idx.get(q)
+        if j is None:
+            out[q] = float("inf")
+            continue
+        acc = 0.0
+        for mat in source_score_matrices:
+            row = mat[i]
+            s_top = row[j]
+            if not np.isfinite(s_top):
+                continue
+            rank0 = int(np.sum(row > s_top))
+            acc += 1.0 / (1.0 + rank0)
+        out[q] = acc / m_cnt
+    return out
+
+
+def hybrid_confidence(margin_map: dict[str, float], agree_map: dict[str, float],
+                      alpha: float = 0.5) -> dict[str, float]:
+    """Z-scored combination of margin and ensemble agreement: (1 - alpha)*z(margin) + alpha*z(agree)."""
+    qids = [q for q in margin_map if q in agree_map]
+    mv = np.asarray([margin_map[q] for q in qids], dtype=np.float64)
+    av = np.asarray([agree_map[q] for q in qids], dtype=np.float64)
+    def _zn(v):
+        fin = np.isfinite(v)
+        if not fin.any():
+            return np.zeros_like(v)
+        mu, sd = float(v[fin].mean()), float(v[fin].std())
+        out = np.where(fin, (v - mu) / (sd if sd > 1e-12 else 1.0), float("inf"))
+        return out
+    zm, za = _zn(mv), _zn(av)
+    return {q: float((1.0 - alpha) * zm[i] + alpha * za[i]) for i, q in enumerate(qids)}
+
+
 def rerank_head(ids: list[str], sc: list[float], rr: dict[str, float], top_k: int, weight: float) -> list[str] | None:
     """Re-ordered list (top_k head re-scored, tail unchanged), or None if a head candidate lacks a score."""
     head = ids[:top_k]
@@ -93,12 +136,13 @@ def default_taus(m: dict[str, float], fractions=None) -> list[float]:
 
 
 def sweep(s1: dict, rr: dict, gt: dict, subsets: dict | None, taus: list[float], top_k: int = 20,
-          weight: float = 0.5, ms_pair: float = 178.0, stage1_ms: float = 336.0, seeds: int = 5) -> list[dict]:
+          weight: float = 0.5, ms_pair: float = 178.0, stage1_ms: float = 336.0, seeds: int = 5,
+          conf: dict[str, float] | None = None) -> list[dict]:
     qids = [q for q in s1["ranked"] if q in gt]
     s1 = {"ranked": {q: s1["ranked"][q] for q in qids}, "scores": {q: s1["scores"][q] for q in qids}}
     g = {q: gt[q] for q in qids}
     sub = {q: subsets[q] for q in qids if q in subsets} if subsets else None
-    m = margins(s1)
+    m = conf if conf is not None else margins(s1)
     rows = []
     for tau in taus:
         gate = {q for q in qids if m[q] < tau}
@@ -121,7 +165,8 @@ def sweep(s1: dict, rr: dict, gt: dict, subsets: dict | None, taus: list[float],
     return rows
 
 
-def write_outputs(rows: list[dict], out: Path, meta: dict) -> list[Path]:
+def write_outputs(rows: list[dict], out: Path, meta: dict,
+                  extra_curves: dict[str, list[dict]] | None = None) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     keys = list(rows[0])
     with open(out / "cascade.csv", "w", newline="", encoding="utf-8") as f:
@@ -134,27 +179,45 @@ def write_outputs(rows: list[dict], out: Path, meta: dict) -> list[Path]:
         lines.append(f"| {r['tau']:.3f} | {100 * r['frac_reranked']:.0f}% | {r['ms_per_query']:,.0f} | "
                      f"{r['R@1']:.2f} | {r['R@5']:.2f} | {r['R@10']:.2f} | {r['mAP@10']:.2f} | {r['Rsub@1']:.2f} | "
                      f"{r.get('random_R@1', float('nan')):.2f} |")
+    if extra_curves:
+        for name, erows in extra_curves.items():
+            lines.append(f"\n### Signal: {name}\n")
+            lines.append("| tau | re-ranked | ms/query | R@1 | R@5 | R@10 | mAP@10 | Rsub@1 |")
+            lines.append("|---:|---:|---:|---:|---:|---:|---:|---:|")
+            for r in erows:
+                lines.append(f"| {r['tau']:.3f} | {100 * r['frac_reranked']:.0f}% | {r['ms_per_query']:,.0f} | "
+                             f"{r['R@1']:.2f} | {r['R@5']:.2f} | {r['R@10']:.2f} | {r['mAP@10']:.2f} | {r['Rsub@1']:.2f} |")
     (out / "cascade.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    def _clean(rs):
+        return [{k: (None if isinstance(v, float) and not np.isfinite(v) else v) for k, v in r.items()} for r in rs]
+    payload = {"meta": meta, "rows": _clean(rows)}
+    if extra_curves:
+        payload["extra_curves"] = {k: _clean(v) for k, v in extra_curves.items()}
     with open(out / "cascade.json", "w", encoding="utf-8") as f:
-        json.dump({"meta": meta, "rows": [{k: (None if isinstance(v, float) and not np.isfinite(v) else v)
-                                           for k, v in r.items()} for r in rows]}, f, indent=1)
+        json.dump(payload, f, indent=1)
     paths = [out / "cascade.csv", out / "cascade.md", out / "cascade.json"]
     try:
-        paths.append(plot(rows, out / "cascade.png", meta))
+        paths.append(plot(rows, out / "cascade.png", meta, extra_curves=extra_curves))
     except ImportError:
         print("matplotlib missing: no plot (pip install matplotlib)")
     return paths
 
 
-def plot(rows: list[dict], path: Path, meta: dict) -> Path:
+def plot(rows: list[dict], path: Path, meta: dict,
+         extra_curves: dict[str, list[dict]] | None = None) -> Path:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    blue, orange, ink, ink2 = "#257de0", "#f47230", "#191919", "#666666"
+    blue, orange, green, purple, ink, ink2 = "#257de0", "#f47230", "#1e9e5a", "#7b43c4", "#191919", "#666666"
+    palette = [green, purple, "#c4436b"]
     x = [r["ms_per_query"] for r in rows]
     fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=150)
-    ax.plot(x, [r["R@1"] for r in rows], color=blue, lw=2, marker="o", ms=4, label="margin gate (re-rank if uncertain)")
+    ax.plot(x, [r["R@1"] for r in rows], color=blue, lw=2, marker="o", ms=4, label="margin gate (top1 - top2)")
+    if extra_curves:
+        for idx, (name, erows) in enumerate(extra_curves.items()):
+            ax.plot([r["ms_per_query"] for r in erows], [r["R@1"] for r in erows],
+                    color=palette[idx % len(palette)], lw=2, marker="^", ms=4, label=name)
     if "random_R@1" in rows[0]:
         ax.plot(x, [r["random_R@1"] for r in rows], color=orange, lw=2, marker="s", ms=4, ls="--",
                 label=f"random gate (mean of {meta.get('seeds')} seeds)")
@@ -191,6 +254,11 @@ def main(argv=None):
     ap.add_argument("--stage1-ms", type=float, default=336.0)
     ap.add_argument("--taus", default=None, help="comma-separated thresholds (default: 0,5,...,100%% quantiles)")
     ap.add_argument("--seeds", type=int, default=5, help="random-gate seeds (0 = no baseline)")
+    ap.add_argument("--extra", nargs="+", default=None,
+                    help="extra retriever names for ensemble-disagreement + hybrid gating (uses fuse_extra caches)")
+    ap.add_argument("--siglip-weights", default="1,0,3,5", help="tw,iw,inw,cw for SigLIP source when --extra is set")
+    ap.add_argument("--no-siglip", action="store_true", help="exclude SigLIP source from ensemble disagreement")
+    ap.add_argument("--hybrid-alpha", type=float, default=0.5, help="weight on ensemble agreement in hybrid gate")
     ap.add_argument("--split", default="public")
     ap.add_argument("--out", default=str(OUTPUTS / "cascade"))
     a = ap.parse_args(argv)
@@ -203,12 +271,33 @@ def main(argv=None):
     gt, subsets = load_ground_truth(a.split)
     if not gt:
         raise SystemExit(f"no ground truth for split {a.split}")
-    taus = [float(x) for x in a.taus.split(",")] if a.taus else default_taus(
-        margins({"scores": {q: s for q, s in s1["scores"].items() if q in gt}}))
-    rows = sweep(s1, rr, gt, subsets, taus, a.top_k, a.weight, a.ms_pair, a.stage1_ms, a.seeds)
+    qids = [q for q in s1["ranked"] if q in gt]
+    m_map = margins({"scores": {q: s1["scores"][q] for q in qids}})
+    taus = [float(x) for x in a.taus.split(",")] if a.taus else default_taus(m_map)
+    rows = sweep(s1, rr, gt, subsets, taus, a.top_k, a.weight, a.ms_pair, a.stage1_ms, a.seeds, conf=m_map)
+
+    extra_curves = {}
+    if a.extra:
+        import fuse_extra as fx
+        cfg = fx.apply_overrides(fx.load_config(str(fx.REPO / "configs" / "default.yaml")),
+                                 ["vlm.model_id=Qwen/Qwen2-VL-2B-Instruct"])
+        corpus_ids = [i for i, _ in fx.load_image_index(fx.CODABENCH / fx.SPLIT_DIRS[a.split] / "images.csv")]
+        pos = {c: j for j, c in enumerate(corpus_ids)}
+        sw = tuple(float(x) for x in a.siglip_weights.split(","))
+        sources = [] if a.no_siglip else [fx.SigLIPBase(cfg, a.split, corpus_ids, sw, device="cpu")]
+        sources += [fx.Extra(e, a.split, corpus_ids) for e in a.extra]
+        mats = [src.scores(qids) for src in sources]
+        top1_idx = {q: pos[s1["ranked"][q][0]] for q in qids if s1["ranked"][q] and s1["ranked"][q][0] in pos}
+        ag_map = ensemble_agreement(top1_idx, mats, qids)
+        hy_map = hybrid_confidence(m_map, ag_map, alpha=a.hybrid_alpha)
+        extra_curves["ensemble agreement"] = sweep(
+            s1, rr, gt, subsets, default_taus(ag_map), a.top_k, a.weight, a.ms_pair, a.stage1_ms, seeds=0, conf=ag_map)
+        extra_curves[f"hybrid (a={a.hybrid_alpha:g})"] = sweep(
+            s1, rr, gt, subsets, default_taus(hy_map), a.top_k, a.weight, a.ms_pair, a.stage1_ms, seeds=0, conf=hy_map)
+
     meta = {k: getattr(a, k) for k in ("stage1", "rerank", "model_id", "top_k", "weight", "ms_pair", "stage1_ms",
-                                       "seeds")}
-    paths = write_outputs(rows, Path(a.out), meta)
+                                       "seeds", "extra", "hybrid_alpha")}
+    paths = write_outputs(rows, Path(a.out), meta, extra_curves=extra_curves or None)
     print(Path(a.out, "cascade.md").read_text(encoding="utf-8"))
     print("wrote", ", ".join(str(p) for p in paths))
 

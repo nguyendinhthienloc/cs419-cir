@@ -1,0 +1,50 @@
+\section{Methodology}
+
+\subsection{Parameter Budget Accounting}
+Every neural model in our pipeline uses open weights (Apache-2.0 or MIT) and is counted directly from Hugging Face \texttt{safetensors} metadata via \texttt{cir/params.py}. Table~\ref{tab:params} compares our two primary pipeline configurations, both strictly below the 4.000B cap.
+
+\begin{table}[t]
+\centering
+\caption{Exact parameter counts of our two main $\le 4$B pipelines. All models use open weights.}
+\label{tab:params}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Component} & \textbf{VLM Stack} & \textbf{No-VLM Stack} \\
+\midrule
+Qwen2-VL-2B-Instruct~\cite{wang2024qwen2vl} & 2.209B & --- \\
+Qwen3-VL-Embedding-2B~\cite{li2026qwen3vlembedding} & --- & 2.128B \\
+\quad + Query-side LoRA ($r{=}16$)~\cite{hu2021lora} & --- & 0.017B \\
+SigLIP2-SO400M/14@384~\cite{tschannen2025siglip2} & 1.136B & 1.136B \\
+CLIP4Cir Combiner head & 0.035B & 0.035B \\
+BGE-VL-large (fine-tuned)~\cite{zhou2025megapairs} & 0.428B & 0.428B \\
+BGE-VL-base (fine-tuned)~\cite{zhou2025megapairs} & 0.150B & 0.150B \\
+\midrule
+\textbf{Total Parameters} & \textbf{3.958B} & \textbf{3.894B} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Stage-1 Retrievers}
+
+\paragraph{1. Training-Free HyDE Branch (VLM Stack).}
+Given reference image(s) $I_r$ and modification text $T_m$, Qwen2-VL-2B-Instruct generates a concise ($\le 30$ word) target image caption $\hat{c}$. We encode $\hat{c}$, $T_m$, and $I_r$ with frozen SigLIP2-SO400M/14@384~\cite{tschannen2025siglip2} and score each gallery image $g$ by a weighted cosine sum. We enforce an explicit \texttt{max\_pixels} budget on every processor call to prevent token explosion.
+
+\paragraph{2. Trained Combiner Head on Frozen SigLIP2.}
+Following CLIP4Cir~\cite{baldrati2023clip4cir}, we train a 34.6M-parameter residual Combiner network $f_\theta(e_{I_r}, e_{T_m}) \in \mathbb{R}^d$ over frozen SigLIP2 embeddings using full-gallery InfoNCE loss~\cite{oord2018cpc} over all 16,939 CIRR training images (masking the reference image and extra positives). Epoch selection uses a 5\% \textbf{train-dev} split held out from CIRR train by reference image so that CIRR val (the public leaderboard) is never used for model selection.
+
+\paragraph{3. End-to-End Fine-Tuned BGE-VL.}
+We fine-tune both BGE-VL-base (0.15B; text tower + last 4 vision blocks, 92M trainable params) and BGE-VL-large (0.43B; 175M trainable params) on CIRR train (and CIRR 0.7 + FashionIQ 0.3 for BGE-VL-base to preserve product/fashion coverage for PinPoint), using gradient checkpointing and in-batch contrastive loss. Because BGE-VL's remote Hub code is incompatible with \texttt{transformers} 5.x~\cite{wolf2020transformers}, we load the identical weights through the native \texttt{CLIPModel} class.
+
+\paragraph{4. Query-Side LoRA on Qwen3-VL-Embedding-2B.}
+Qwen3-VL-Embedding-2B~\cite{li2026qwen3vlembedding} (2.128B, Apache-2.0) encodes composed queries natively with an instruction-following system prompt and last-token pooling ($\le 320$ visual tokens/image). To fine-tune it within a single 24~GB GPU without re-encoding large galleries, we freeze the base model and precompute the base gallery bank once. We attach a query-side LoRA adapter~\cite{hu2021lora,peft2022} ($r{=}16, \alpha{=}32$, 17.4M trainable params across all LLM attention and MLP projections) and optimize full-bank InfoNCE loss with fixed temperature $\tau{=}0.03$ (preventing softmax-sharpening collapse) and atomic resumable checkpointing every 50 steps. At inference time, gallery indexing uses the unmodified base weights and query encoding activates the adapter.
+
+\subsection{Score-Level Fusion and Re-Ranking}
+Because each retriever produces cosine similarities on different scales, we standardize each retriever's gallery score vector per query to zero mean and unit variance~\cite{montague2001zscore} before forming a weighted sum (CombSUM)~\cite{fox1994combsum}:
+\begin{equation}
+  S(q, g) = \sum_{m \in \mathcal{M}} w_m \, \frac{s_m(q, g) - \mu_{m,q}}{\sigma_{m,q} + \epsilon}.
+\end{equation}
+For the VLM stack, we optionally re-rank the top-$K$ ($K{=}20$) candidates using Qwen2-VL-2B pointwise ``Yes''/``No'' log-odds~\cite{nogueira2020monot5}, blended with stage-1 z-scores. To reduce latency, we also evaluate an uncertainty-gated cascade that invokes the VLM only when the stage-1 top-1/top-2 margin falls below a threshold $\tau$.

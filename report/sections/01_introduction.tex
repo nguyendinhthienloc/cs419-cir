@@ -1,0 +1,18 @@
+\section{Introduction}
+
+Composed Image Retrieval (CIR) retrieves target images from a gallery given one or more reference images paired with a textual modification instruction (e.g., ``same dress, but in red with black stripes''). Unlike standard text-to-image or image-to-image search, CIR requires jointly grounding what must be \emph{preserved} from the visual reference and what must be \emph{changed} according to the text.
+
+In the CS419 Composed Image Retrieval challenge hosted on Codabench~\cite{xu2022codabench}, systems are evaluated on two benchmarks: a public test phase based on the CIRR validation split~\cite{liu2021cirr} (4,181 queries over 2,297 images) and a private test phase based on PinPoint~\cite{mahadev2026pinpoint} (109,601 images, 7,635 queries with multi-image references and explicit negatives). The competition imposes strict constraints:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item Only publicly available, open-weight models may be used; proprietary APIs are prohibited.
+  \item The combined parameter count of all neural models in the final pipeline must not exceed \textbf{4 billion (4B)}.
+  \item Inference must be fully autonomous (no human in the loop).
+  \item Training or hyperparameter tuning on PinPoint is strictly forbidden; all external training datasets must be publicly licensed and explicitly declared.
+\end{enumerate}
+
+Our engineering progression demonstrates how to systematically close the gap from a zero-shot baseline (0.5417 overall score) to a competitive top-2 system (0.7435 and climbing) while respecting the 4B cap and preserving out-of-domain generalization for PinPoint. Our key contributions are:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \textbf{Controlled ablation from training-free to fine-tuned ensembles:} We quantify the exact gain of each architectural step---HyDE-style target captioning, a lightweight Combiner head, end-to-end BGE-VL fine-tuning, VLM re-ranking, and query-side LoRA on Qwen3-VL-Embedding-2B.
+  \item \textbf{Frozen-gallery query-side LoRA:} By adapting only the query-side LLM projections of Qwen3-VL-Embedding-2B~\cite{li2026qwen3vlembedding} via LoRA~\cite{hu2021lora} against a precomputed base-model gallery bank, we avoid re-indexing the 110K-image private corpus and keep training memory under 8.5~GiB.
+  \item \textbf{Efficiency and interactive extensions (Bonus):} We introduce an uncertainty-gated re-ranking cascade that matches full top-20 VLM re-ranking at 50\% of the compute cost, alongside an interactive Gradio \emph{Edit-to-Search} demo supporting multi-turn refinement, multi-image queries, and negation.
+\end{itemize}
