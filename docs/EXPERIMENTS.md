@@ -331,4 +331,20 @@ Query-side LLM LoRA (`r=16, alpha=32`, 17.43M trainable params, frozen base gall
 - **Full 4-model blend** (`siglip(0,0,3,5)=1, bge-vl-large-ft=2.5, bge-vl-base-ft=2, qwen3-vl-emb-2b-ft=2`, **3.894B**): **R@1 60.73**, R@5 87.54, R@10 92.97, R@25 97.42, R@50 98.88, **mAP@10 71.85**, mAP@50 72.19, Rsub@1 81.10 (`outputs/public-q3emb-ft/submission.zip`).
 - **No-SigLIP2 ablation** (`bge-vl-large-ft=1, bge-vl-base-ft=2.5, qwen3-vl-emb-2b-ft=2.5`, 2.723B): R@1 58.77, R@5 87.04, R@10 92.94, R@50 98.83, mAP@10 70.69. Dropping SigLIP2+Combiner costs **-1.96 R@1**, proving it remains strongly complementary.
 
+## 19. Option D: Ensemble-disagreement cascade & negation subtraction (2026-12-12, Colab CPU)
+
+**Ensemble-disagreement & hybrid cascade (`scripts/eval_cascade.py --extra bge-vl-large-ft bge-vl-base-ft`, 4,181 queries):**
+- At low re-ranking budgets (10–30%), **hybrid (margin + mean reciprocal rank agreement, $\alpha=0.5$)** outperforms margin alone at every point:
+  - 25% re-ranked (1,227 ms/q): Hybrid **58.10** vs Margin 57.74 (+0.36) vs Random 57.53 (+0.57)
+  - 30% re-ranked (1,405 ms/q): Hybrid **58.36** vs Margin 58.07 (+0.29) vs Random 57.68 (+0.68)
+- At 45–65%, Margin alone reaches **58.67–58.84** (exceeding 100% re-ranking's 58.77). Plot: `outputs/cascade_v2/cascade.png`.
+
+**Explicit negation subtraction (`scripts/eval_negation.py`, 124 CIRR val queries with extracted negation phrases, on Sub #7 ensemble):**
+- Negation queries are markedly harder for the base ensemble: **50.00 R@1** vs 60.73 overall (-10.73).
+- Subtracting $\lambda \sum_p \text{zscore}(\cos(\text{SigLIP2}(p), g))$ (0 extra params):
+  - $\lambda=0.00$: R@1 50.00, R@5 79.84, R@50 97.58, mAP@10 62.63, Rsub@1 72.58
+  - $\lambda=0.30$: R@1 **50.81**, R@5 **81.45** (+1.61), R@50 **98.39**, mAP@10 63.34, Rsub@1 72.58
+  - $\lambda=0.50$: R@1 **50.81** (+0.81), R@5 80.64, R@50 **98.39** (+0.81), mAP@10 **63.46** (+0.83), Rsub@1 **73.39** (+0.81)
+  - $\lambda=1.00$: R@1 49.19, R@5 81.45, mAP@10 62.96, Rsub@1 **75.00** (+2.42)
+
 Biggest gains: the trained head and BGE-VL (+0.138), then fine-tuning BGE-VL (+0.043). Re-ranking added +0.017; replacing Qwen2-VL with zero-shot Qwen3-VL-Embedding-2B added +0.004 while dropping query latency by ~15×; query-side LoRA on Qwen3-VL-Embedding-2B added another +1.56 R@1 / +1.07 mAP@10 locally.

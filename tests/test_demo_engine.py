@@ -285,3 +285,25 @@ def test_app_ui_builds_with_fake_engine(gallery):
     res = eng.search(["red"], "blue", k=3, mode="full", avoid="")
     md = app.stats_markdown(res, eng)
     assert "total" in md and "re-rank" in md
+
+
+def test_qwen3_emb_term_single_and_multi_image(gallery):
+    class FakeQ3:
+        def __init__(self):
+            self.seen = []
+
+        def encode_queries(self, refs, texts, batch_size=1):
+            self.seen.append((refs, texts))
+            return np.tile(np.array([[0.0, 0.0, 1.0]], np.float32), (len(texts), 1))
+
+    q3 = FakeQ3()
+    G = np.zeros((len(gallery), 3), np.float32)
+    G[gallery.pos["blue"], 2] = 1.0
+    term = E.Qwen3EmbTerm("qwen3-vl-emb-2b-ft", q3, G, weight=2.0)
+    eng = E.Engine(gallery, [term], vlm=None, neg_lambda=0.0)
+    r1 = eng.search(["red"], "make it blue", k=3, mode="lite", avoid="")
+    assert r1.results[0].image_id == "blue"
+    assert not isinstance(q3.seen[-1][0][0], list)  # single ref passed directly
+    r2 = eng.search(["red", "green"], "combine", k=3, mode="lite", avoid="")
+    assert r2.results[0].image_id == "blue"
+    assert isinstance(q3.seen[-1][0][0], list) and len(q3.seen[-1][0][0]) == 2  # multi-image list passed natively

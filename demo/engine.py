@@ -291,6 +291,25 @@ class BGETerm:
         return l2n(np.asarray(self.enc.encode_queries([None] * len(phrases), list(phrases)), np.float32))
 
 
+class Qwen3EmbTerm:
+    """Qwen3-VL-Embedding-2B (base or query-side LoRA) + its frozen base-model gallery matrix.
+    Natively handles multi-image queries in a single forward pass."""
+
+    def __init__(self, name: str, encoder, G: np.ndarray, weight: float):
+        self.name, self.enc, self.G, self.weight = name, encoder, np.asarray(G, np.float32), float(weight)
+
+    def query(self, refs: list, text: str) -> np.ndarray:
+        # Qwen3VLEmbEncoder.encode_queries expects one entry per query (either an image or a list of images)
+        ref_arg = list(refs) if len(refs) > 1 else refs[0]
+        q = np.asarray(self.enc.encode_queries([ref_arg], [text], batch_size=1), np.float32)
+        return l2n(q)[0]
+
+    def text(self, phrases: list[str]) -> np.ndarray:
+        q = np.asarray(self.enc.encode_queries([None] * len(phrases), list(phrases), batch_size=len(phrases)),
+                       np.float32)
+        return l2n(q)
+
+
 class SigLIPTerm:
     """SigLIP(2) towers (encode_images, encode_texts), optional trained Combiner, and the gallery matrix."""
 
@@ -559,6 +578,7 @@ class EngineConfig:
     siglip: str | None = SIGLIP2            # None / "none" = no SigLIP term
     combiner: bool = True                   # use the trained Combiner if its checkpoint exists
     vlm_id: str = VLM_ID
+    qwen3_emb: bool = False                 # load Qwen3-VL-Embedding-2B (LoRA if present, else zero-shot); no-VLM stack
     neg_lambda: float = 0.5
     rerank_k: int = 20
     rerank_weight: float = 0.5
@@ -608,6 +628,30 @@ def build_engine(cfg: EngineConfig, log: Callable[[str], None] = _log) -> Engine
 
     ft_flags = (bge_loaded.get("large", ("",))[0].endswith("-ft"), bge_loaded.get("base", ("",))[0].endswith("-ft"))
     w_s, w_l, w_b = BLOCK_WEIGHTS[ft_flags]
+    q3_loaded = None
+    if cfg.qwen3_emb:
+        q3_base_id = er.MODELS["qwen3-vl-emb-2b"][0]
+        q3_adapter = er.FINETUNED / "qwen3-vl-emb-2b-lora"
+        has_ft = (not cfg.zero_shot) and (q3_adapter / er.ADAPTER_FILE).exists()
+        q3_name = "qwen3-vl-emb-2b-ft" if has_ft else "qwen3-vl-emb-2b"
+        t = time.time() if False else time.perf_counter()
+        q3_enc = er.Qwen3VLEmbEncoder(q3_base_id, device)
+        if has_ft:
+            q3_enc.attach_adapter(str(q3_adapter))
+        else:
+            log(f"no Qwen3-Emb LoRA at {q3_adapter}: using zero-shot {q3_base_id}")
+        q3_params = q3_enc.num_params()
+        log(f"loaded {q3_name} ({time.perf_counter() - t:.1f}s, {q3_params / 1e9:.3f}B params)")
+        q3_G = gallery_embeddings(
+            gallery, tag(q3_base_id), lambda ims, e=q3_enc: e.encode_images(ims, min(cfg.batch, 16)),
+            CACHE / tag(q3_base_id) / "index_public.npz" if use_index else None,
+            None, Path(cfg.cache_dir), min(cfg.batch, 16), log,
+        )
+        # Sub #7 tuned weights (1 / 2.5 / 2.0 / 2.0) for LoRA; Sub #6 (1 / 1.5 / 1.5 / 1.5) for zero-shot
+        w_s, w_l, w_b, w_q3 = (1.0, 2.5, 2.0, 2.0) if has_ft else (1.0, 1.5, 1.5, 1.5)
+        q3_loaded = (q3_name, q3_enc, q3_G, w_q3)
+        info["params"][q3_name] = q3_params
+
     terms: list = []
     siglip_id = None if (cfg.siglip in (None, "", "none")) else cfg.siglip
     if siglip_id:
@@ -634,6 +678,9 @@ def build_engine(cfg: EngineConfig, log: Callable[[str], None] = _log) -> Engine
         if size in bge_loaded:
             name, enc, G = bge_loaded[size]
             terms.append(BGETerm(name, enc, G, w))
+    if q3_loaded is not None:
+        q3_name, q3_enc, q3_G, w_q3 = q3_loaded
+        terms.append(Qwen3EmbTerm(q3_name, q3_enc, q3_G, w_q3))
 
     vlm = None
     if cfg.mode == "full":
@@ -654,5 +701,6 @@ def build_engine(cfg: EngineConfig, log: Callable[[str], None] = _log) -> Engine
     return Engine(gallery, terms, vlm, cfg.neg_lambda, cfg.rerank_k, cfg.rerank_weight, cuda=cuda, info=info)
 
 
-__all__ = ["Engine", "EngineConfig", "SearchResult", "Hit", "Gallery", "BGETerm", "SigLIPTerm", "VLMStage",
-           "build_engine", "open_gallery", "gallery_embeddings", "extract_negations", "parse_avoid", "zscore"]
+__all__ = ["Engine", "EngineConfig", "SearchResult", "Hit", "Gallery", "BGETerm", "Qwen3EmbTerm", "SigLIPTerm",
+           "VLMStage", "build_engine", "open_gallery", "gallery_embeddings", "extract_negations", "parse_avoid",
+           "zscore"]

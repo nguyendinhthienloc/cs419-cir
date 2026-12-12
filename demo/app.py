@@ -221,6 +221,8 @@ def parse_args(argv=None):
     ap.add_argument("--siglip", default=E.SIGLIP2, help="SigLIP model id, or none")
     ap.add_argument("--no-combiner", action="store_true", help="ignore the trained Combiner checkpoint")
     ap.add_argument("--vlm", default=E.VLM_ID)
+    ap.add_argument("--qwen3-emb", action="store_true",
+                    help="load Qwen3-VL-Embedding-2B (LoRA if present) in lite/no-VLM mode (Sub #7 stack)")
     ap.add_argument("--lambda", dest="neg_lambda", type=float, default=0.5, help="negation strength")
     ap.add_argument("--k", type=int, default=12)
     ap.add_argument("--rerank-k", type=int, default=20)
@@ -238,8 +240,8 @@ def main(argv=None):
     bge = tuple(x for x in a.bge.split(",") if x and x != "none")
     cfg = E.EngineConfig(mode="full" if a.full else "lite", gallery=a.gallery, gallery_limit=a.gallery_limit,
                          bge=bge, zero_shot=a.zero_shot, siglip=a.siglip, combiner=not a.no_combiner,
-                         vlm_id=a.vlm, neg_lambda=a.neg_lambda, rerank_k=a.rerank_k, rerank_weight=a.rerank_weight,
-                         device=a.device, cache_dir=a.cache_dir)
+                         vlm_id=a.vlm, qwen3_emb=a.qwen3_emb, neg_lambda=a.neg_lambda, rerank_k=a.rerank_k,
+                         rerank_weight=a.rerank_weight, device=a.device, cache_dir=a.cache_dir)
     engine = E.build_engine(cfg)
     demo = build_ui(engine, k_default=a.k)
     demo.queue(default_concurrency_limit=1).launch(share=a.share, server_name=a.host, server_port=a.port)

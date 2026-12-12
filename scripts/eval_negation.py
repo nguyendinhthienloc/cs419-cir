@@ -84,7 +84,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     import fuse_extra as fx
-    from cir.retrieve import DualEncoder
+    from cir.index import SigLIPEncoder
 
     cfg = fx.apply_overrides(fx.load_config(str(fx.REPO / "configs" / "default.yaml")),
                              ["vlm.model_id=Qwen/Qwen2-VL-2B-Instruct"])
@@ -109,10 +109,10 @@ def main(argv=None):
     uniq_phrases = sorted({p for _, ph in neg_items for p in ph})
     print(f"Encoding {len(uniq_phrases)} unique negation phrases with {cfg['retriever']['model_id']}...")
     dev = a.device or ("cuda" if __import__("torch").cuda.is_available() else "cpu")
-    enc = DualEncoder(cfg["retriever"]["model_id"], device=dev)
+    enc = SigLIPEncoder(cfg["retriever"]["model_id"], device=dev)
     p_emb = enc.encode_texts(uniq_phrases, batch_size=64)
     p_idx = {p: i for i, p in enumerate(uniq_phrases)}
-    G = siglip_src.G.astype(np.float32)  # [N, D]
+    G = siglip_src.C.astype(np.float32)  # [N, D]
     all_sims = p_emb.astype(np.float32) @ G.T  # [P, N]
     neg_mats = [[all_sims[p_idx[p]] for p in ph] for _, ph in neg_items]
 

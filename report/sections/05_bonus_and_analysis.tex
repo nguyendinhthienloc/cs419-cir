@@ -1,29 +1,32 @@
 \section{Bonus Contributions and Analysis}
 
 \subsection{Uncertainty-Gated Re-Ranking Cascade}
-While VLM top-20 re-ranking adds +1.85 R@1 on top of our VLM stage-1 blend (56.92 $\to$ 58.77), scoring all 4,181 queries costs $\sim 3.9$~s/query. We implement an uncertainty-gated cascade (\texttt{scripts/eval\_cascade.py}) that invokes Qwen2-VL re-ranking only when the stage-1 score margin between rank 1 and rank 2 falls below a threshold $\tau$. Table~\ref{tab:cascade} shows that re-ranking just 45\% of queries recovers nearly the full accuracy (58.67 vs.\ 58.77 R@1) at half the latency, outperforming a random gate of equal compute by +1.02 R@1; at 65\% it slightly exceeds 100\% re-ranking (58.84 R@1) by avoiding unnecessary overrides on high-confidence stage-1 hits.
+While VLM top-20 re-ranking adds +1.85 R@1 on top of our VLM stage-1 blend (56.92 $\to$ 58.77), scoring all 4,181 queries costs $\sim 3.9$~s/query. We compare two uncertainty signals (\texttt{scripts/eval\_cascade.py}): (i)~top-1/top-2 fused \textbf{margin}, and (ii)~a \textbf{hybrid} gate combining margin with cross-retriever mean reciprocal rank agreement ($\alpha{=}0.5$). Table~\ref{tab:cascade} shows that at tight compute budgets (25--30\% re-ranked), hybrid gating outperforms margin alone by +0.29 to +0.36 R@1 (and random gating by +0.68 R@1), while at 45--65\% margin gating matches or exceeds 100\% re-ranking (58.84 vs.\ 58.77 R@1) at roughly half the VLM cost.
 
 \begin{table}[t]
 \centering
-\caption{Margin-gated re-ranking cascade on CIRR val (4,181 queries).}
+\caption{Margin vs.\ hybrid (margin + ensemble agreement) re-ranking cascade on CIRR val (4,181 queries).}
 \label{tab:cascade}
 \footnotesize
-\setlength{\tabcolsep}{4pt}
+\setlength{\tabcolsep}{3.5pt}
 \resizebox{\columnwidth}{!}{%
-\begin{tabular}{@{}rrrrr@{}}
+\begin{tabular}{@{}rrrrrr@{}}
 \toprule
-\textbf{Re-ranked} & \textbf{ms/query} & \textbf{R@1} & \textbf{mAP@10} & \textbf{Random R@1} \\
+\textbf{Re-ranked} & \textbf{ms/query} & \textbf{Margin R@1} & \textbf{Hybrid R@1} & \textbf{Margin mAP@10} & \textbf{Random R@1} \\
 \midrule
-0\% & 336 & 56.92 & 69.02 & 56.92 \\
-20\% & 1,049 & 57.47 & 69.52 & 57.42 \\
-35\% & 1,583 & 58.50 & 70.17 & 57.68 \\
-\textbf{45\%} & \textbf{1,938} & \textbf{58.67} & \textbf{70.40} & \textbf{57.65} \\
-\textbf{65\%} & \textbf{2,650} & \textbf{58.84} & \textbf{70.51} & \textbf{58.15} \\
-100\% & 3,896 & 58.77 & 70.49 & 58.77 \\
+0\% & 336 & 56.92 & 56.92 & 69.02 & 56.92 \\
+25\% & 1,227 & 57.74 & \textbf{58.10} & 69.68 & 57.53 \\
+30\% & 1,405 & 58.07 & \textbf{58.36} & 69.91 & 57.68 \\
+\textbf{45\%} & \textbf{1,938} & \textbf{58.67} & 58.48 & \textbf{70.40} & 57.65 \\
+\textbf{65\%} & \textbf{2,650} & \textbf{58.84} & 58.67 & \textbf{70.51} & 58.15 \\
+100\% & 3,896 & 58.77 & 58.77 & 70.49 & 58.77 \\
 \bottomrule
 \end{tabular}%
 }
 \end{table}
+
+\subsection{Explicit Negation Handling}
+Standard composed embedders struggle with negation: on the 124 CIRR val queries containing extracted must-avoid phrases (e.g., ``without'', ``no'', ``not''), our Sub.~\#7 ensemble drops from 60.73\% overall R@1 to 50.00\%. Subtracting $\lambda \sum_p \text{zscore}(\cos(\text{SigLIP2}(p), g))$ (\texttt{scripts/eval\_negation.py}, 0 extra parameters) lifts this negation slice at $\lambda{=}0.50$ to \textbf{50.81\% R@1} (+0.81), \textbf{63.46\% mAP@10} (+0.83), \textbf{98.39\% R@50} (+0.81), and \textbf{73.39\% Rsub@1} (+0.81; up to 75.00\%, +2.42 at $\lambda{=}1.0$), with R@5 rising +1.61 at $\lambda{=}0.30$ (79.84 $\to$ 81.45\%).
 
 \subsection{Interactive Edit-to-Search Demo}
 We build a Gradio web application (\texttt{demo/app.py}, \texttt{demo/engine.py}) that turns our retrieval pipeline into a product prototype supporting: (i)~\textbf{multi-turn refinement} (selecting a retrieved image as the next reference), (ii)~\textbf{multi-image queries} (composing two visual references), and (iii)~\textbf{explicit negation} (subtracting the similarity score of a ``must-avoid'' phrase).
