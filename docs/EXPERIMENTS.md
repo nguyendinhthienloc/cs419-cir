@@ -304,3 +304,15 @@ UltraEdit (CC-BY-4.0): 30,000 filtered triplets, 50,130 images. Embedded in 1,41
 
 Like FashionIQ, edit-style data lifts the head alone by about +1.4 R@1. In the full blend the head's gains are absorbed (see §14).
 Takeaway for the report: extra data helps the *weaker* component. Once strong fine-tuned retrievers dominate the blend, CIRR val stops reflecting it. These sets are kept for their likely PinPoint value (edit/swap instructions, products).
+
+## Submission history (Codabench public phase, 2026-12-11)
+
+| # | System | Local R@1 | Local mAP@10 | Codabench |
+|---|---|---|---|---|
+| 1 | Training-free: Qwen2-VL caption + SigLIP2 (wrong CSV header) | 37.2 | 49.3 | failed (format) |
+| 2 | Same, Codabench format | 37.2 | 49.3 | 0.5417 |
+| 3 | + trained head + zero-shot BGE-VL-large/base | 51.5 | 63.8 | 0.6796 |
+| 4 | + Qwen2-VL re-rank of the top 20 (w 0.75) | 54.0 | 65.7 | 0.6963 |
+| 5 | BGE-VL-large/base fine-tuned on CIRR + re-rank (w 0.5) | 58.8 | 70.5 | **0.7396 (2nd)** |
+
+Biggest gains: the trained head and BGE-VL (+0.138), then fine-tuning BGE-VL (+0.043). Re-ranking added +0.017.
