@@ -705,7 +705,7 @@ def main(argv=None):
     idx_path, idx_stats = cdir / f"index_{a.split}.npz", cdir / f"index_{a.split}.stats.json"
     cq_path = cdir / f"cq_emb_{a.split}.npy"
     run_dir = OUTPUTS / (("ft-" if a.model in LOCAL_MODELS else "zs-") + a.model
-                         + (f"-limit{a.limit}" if a.limit else ""))
+                         + (f"-{a.split}" if a.split != "public" else "") + (f"-limit{a.limit}" if a.limit else ""))
     eff = read_json(run_dir / "efficiency.json", {}) or {}
     cuda = Cuda(device)
 
@@ -819,13 +819,15 @@ def main(argv=None):
     ranked = rank_with_subsets(Q, G, queries, corpus_ids, subsets, k=50)
     search_ms = 1000 * (time.time() - t) / max(len(queries), 1)
     gt_q = {q.qid: gt[q.qid] for q in queries if gt and q.qid in gt}
-    if not gt_q:
-        raise SystemExit("no ground truth for these queries")
-    m = evaluate(ranked, gt_q, {q: subsets[q] for q in gt_q if q in subsets} if subsets else None)
-    m = {k: round(v, 3) for k, v in m.items()}
-    write_json(run_dir / "metrics.json", {"model": a.model, "model_id": model_id, "split": a.split,
-                                          "n_queries": len(gt_q), "zero_shot": m,
-                                          "cache": {"index": str(idx_path), "cq_emb": str(cq_path)}})
+    m = None
+    if gt_q:
+        m = evaluate(ranked, gt_q, {q: subsets[q] for q in gt_q if q in subsets} if subsets else None)
+        m = {k: round(v, 3) for k, v in m.items()}
+        write_json(run_dir / "metrics.json", {"model": a.model, "model_id": model_id, "split": a.split,
+                                              "n_queries": len(gt_q), "zero_shot": m,
+                                              "cache": {"index": str(idx_path), "cq_emb": str(cq_path)}})
+    else:  # private split (PinPoint): no gt, so only the caches and efficiency.json are produced
+        log(f"no ground truth for split {a.split}: caches written, metrics skipped")
     params = params or gstats.get("params") or eff.get("params")
     if load_s is not None:
         eff["model_load_seconds"] = load_s
@@ -838,6 +840,11 @@ def main(argv=None):
     eff["peak_gpu_mem_gib"] = max(peaks) if peaks else None
     write_json(run_dir / "efficiency.json", eff)
     msq = eff["query_encode"].get("ms_per_query")
+    if m is None:
+        print(f"ZS {a.model} split={a.split}: {len(queries)} queries embedded, no gt "
+              f"(ms/query={msq}, gallery {gstats.get('seconds')}s, peak {eff['peak_gpu_mem_gib']} GiB) -> {run_dir}",
+              flush=True)
+        return None
     print(f"ZS {a.model} R@1={m['R@1']:.2f} R@5={m['R@5']:.2f} R@10={m['R@10']:.2f} R@50={m['R@50']:.2f} "
           f"mAP@10={m['mAP@10']:.2f} Rsub@1={m.get('Rsub@1', float('nan')):.2f} params={(params or 0) / 1e9:.3f}B "
           f"(n={len(gt_q)}, ms/query={msq}, gallery {gstats.get('seconds')}s, "
