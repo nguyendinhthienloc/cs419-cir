@@ -416,6 +416,14 @@ class Qwen3VLEmbEncoder:
         from peft import PeftModel
         self.peft = PeftModel.from_pretrained(self.model, adapter_dir, is_trainable=False).eval()
 
+    def prune_vocab(self, keep: list[int]):
+        """Drop unused token-embedding rows in place (cir.vocab_prune); outputs stay identical for kept ids."""
+        from cir.vocab_prune import qwen3vl_prune
+        base = self.model.model
+        self.pruner = qwen3vl_prune(base, keep)
+        self.settings["vocab_kept"] = self.pruner.n_keep
+        return self.pruner
+
     def gallery_mode(self):
         """Context in which the BASE model runs (adapter disabled): gallery images always use the base model."""
         import contextlib
@@ -467,6 +475,8 @@ class Qwen3VLEmbEncoder:
         import torch
         enc = {k: (v.to(self.device, self.dtype) if k == "pixel_values" else v.to(self.device))
                for k, v in enc.items()}
+        if getattr(self, "pruner", None) is not None:
+            enc["input_ids"] = self.pruner.remap(enc["input_ids"])
         hid = self.model.model(**enc, use_cache=False).last_hidden_state
         e = last_token_pool(hid, enc["attention_mask"]).float()
         return torch.nn.functional.normalize(e, dim=-1)
