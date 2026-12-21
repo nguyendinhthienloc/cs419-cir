@@ -301,11 +301,11 @@ class Qwen3EmbTerm:
     def query(self, refs: list, text: str) -> np.ndarray:
         # Qwen3VLEmbEncoder.encode_queries expects one entry per query (either an image or a list of images)
         ref_arg = list(refs) if len(refs) > 1 else refs[0]
-        q = np.asarray(self.enc.encode_queries([ref_arg], [text], batch_size=1), np.float32)
+        q = np.asarray(self.enc.encode_queries([ref_arg], [text]), np.float32)
         return l2n(q)[0]
 
     def text(self, phrases: list[str]) -> np.ndarray:
-        q = np.asarray(self.enc.encode_queries([None] * len(phrases), list(phrases), batch_size=len(phrases)),
+        q = np.asarray(self.enc.encode_queries([None] * len(phrases), list(phrases)),
                        np.float32)
         return l2n(q)
 

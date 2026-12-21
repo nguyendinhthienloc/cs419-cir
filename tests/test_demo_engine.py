@@ -292,7 +292,7 @@ def test_qwen3_emb_term_single_and_multi_image(gallery):
         def __init__(self):
             self.seen = []
 
-        def encode_queries(self, refs, texts, batch_size=1):
+        def encode_queries(self, refs, texts):  # same signature as eval_retriever.Qwen3VLEmbEncoder
             self.seen.append((refs, texts))
             return np.tile(np.array([[0.0, 0.0, 1.0]], np.float32), (len(texts), 1))
 

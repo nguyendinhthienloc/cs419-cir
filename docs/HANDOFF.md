@@ -71,14 +71,15 @@ Done (branch `pinpoint-private-split`; code zip v15 = 34f6646):
 - `write_fused.py --split private --neg-lambda 0.5`: writes the Sub #10 recipe without gt.
 - `cache/finetuned/qwen3-vl-emb-2b-lora/` now holds the `llm-s1200` adapter (old contents backed up to `qwen3-vl-emb-2b-lora-pre-s1200-bak/`).
 
-Running (2026-12-21 08:12 UTC, L4; `/content/jobs.sh`, logs `/content/jobA.log`, `/content/jobB.log`):
-- Job A: SigLIP2 index (~80 min) → `bge-vl-large-ft` → `bge-vl-base-ft` (`eval_retriever.py --split private`).
-- Job B: `qwen3-vl-emb-2b-ft` (base-model gallery, ~4.5–5 h while sharing the GPU; gallery encode is not resumable).
-- After a reset: restore `/content/v15` from the code zip and `/content/pinpoint_images` from `data/pinpoint_images.zip`, then relaunch; finished caches are reused.
+Done on Colab (2026-12-21, L4): all four models' PinPoint caches are on Drive (`cache/<model>/index_private.npz`, `cq_emb_private.npy`; SigLIP `ref_emb_private.npy`, `instr_emb_private.npy`), so new fusion variants need only `write_fused.py` (minutes, CPU is fine). Restore after a reset: unzip the latest code zip and `data/pinpoint_images.zip` (only needed to re-embed).
+
+Private submissions (table in EXPERIMENTS.md §22; the user uploads, 5/day, deadline Dec 23):
+- s01 `private-sub10`: Sub #10 recipe → `submission_private_s01-sub10_20261221-1155_34f6646.zip`.
+- s02 `private-s02-noinstr`: same but `--siglip-weights 0,0,0,5` (drops the instruction term, which hurt FashionIQ val R@1 by 1.48 in §21; chosen before any PinPoint score) → `submission_private_s02-noinstr_20261221-1206_7e997f2.zip`. 89.6% same top-1 as s01.
 
 Next:
-1. `python scripts/write_fused.py --split private --run private-sub10 --siglip-weights 0,0,3,5 --extra qwen3-vl-emb-2b-ft bge-vl-large-ft bge-vl-base-ft --weights 1,1.5,1.5,1.5 --neg-lambda 0.5`; check "validation: OK"; give the user the Drive link to `outputs/private-sub10/submission.zip`. The user uploads.
-2. Log the run in EXPERIMENTS.md, AI use in AI_USAGE.md; merge the branch into `main` when the user agrees.
+1. Record the Codabench scores of s01/s02 in EXPERIMENTS.md §22. Do not pick among many variants by PinPoint score (that is tuning on the test set); any further variant must be justified without PinPoint labels and disclosed.
+2. Report (due Dec 31): PinPoint section with system, offline indexing cost (110K images, 3 h 43 min on an L4), per-query latency, scores. Demo video (demo/README.md script).
 
 Open questions: the pipeline masks each query's own reference image (CIRR rule); assumed right for PinPoint. Re-tuning fusion on FashionIQ val (not PinPoint) is optional if time allows.
 
