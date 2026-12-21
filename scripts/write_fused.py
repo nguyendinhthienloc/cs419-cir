@@ -30,7 +30,7 @@ from fuse_extra import (CODABENCH, REPO, SPLIT_DIRS, Extra, SigLIPBase, apply_ov
                         weighted_sum, znorm_rows)
 from cir.config import OUTPUTS  # noqa: E402
 from cir.metrics import evaluate  # noqa: E402
-from cir.submission import validate_submission, write_submission  # noqa: E402
+from cir.submission import submission_zip_name, validate_submission, write_submission  # noqa: E402
 
 
 def main(argv=None):
@@ -99,9 +99,13 @@ def main(argv=None):
         m = evaluate(ranked, gt, subsets)
         print({k: round(v, 2) for k, v in m.items() if not k.startswith("Rfrac")})
         json.dump(m, open(out / "metrics.json", "w"), indent=1)
-    p = write_submission(ranked, out / "submission.csv", fmt="codabench")
-    print("validation:", validate_submission(p, queries, corpus_ids) or "OK")
     W = {"siglip": None if a.no_base else sw, "extra": a.extra, "w": w, "neg_lambda": a.neg_lambda, "split": split}
+    zname = submission_zip_name(split, a.run)
+    p = write_submission(ranked, out / "submission.csv", fmt="codabench", zip_name=zname,
+                         manifest={"split": split, "run": a.run, "script": "write_fused.py", "weights": W,
+                                   "argv": sys.argv[1:] if argv is None else list(argv)})
+    print("validation:", validate_submission(p, queries, corpus_ids) or "OK")
+    print("submission zip:", out / zname)
     json.dump({"weights": W, "ranked": ranked, "scores": scores}, open(out / "stage1_fused.json", "w"))
     print("wrote", out)
 

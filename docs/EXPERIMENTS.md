@@ -408,4 +408,10 @@ Public-phase scores do not carry over: the private phase scores PinPoint (7,635 
   - Qwen3-VL-Embedding-2B: base-model gallery 3 h 25 min (27,400 batches of 4; CPU image decoding was the bottleneck once alone on the GPU), then 7,635 queries with the `llm-s1200` LoRA in 14 min. Adapter fingerprint `69788232-35fd24a8…` = the s1200 file.
 - **Fusion:** `write_fused.py --split private --run private-sub10 --siglip-weights 0,0,3,5 --extra qwen3-vl-emb-2b-ft bge-vl-large-ft bge-vl-base-ft --weights 1,1.5,1.5,1.5 --neg-lambda 0.5` (3.894B). Negation fired on 323 queries (230 unique phrases). Validation OK: 7,635 rows × 50 ids, no query lists its own reference image.
 - Without Qwen3 (SigLIP + BGE-VL ×2 only, a smoke test of the negation path), 59.4% of queries keep the same top-1, so the Qwen3 term changes the ranking a lot.
-- Output: `outputs/private-sub10/submission.zip` (https://drive.google.com/file/d/1djTbQy7Fpnx7l1_f7VVDVj-3LWwRw_XV/view). Score: pending (the user uploads).
+- Output: `outputs/private-sub10/submission_private_s01-sub10_20261221-1155_34f6646.zip` (https://drive.google.com/file/d/17KDxJnMt5n0jkQhNNaOMB6gQkmujNQ7w/view; a renamed copy of the run's `submission.zip`, written before the naming convention).
+
+### Submission history (Codabench private phase, PinPoint)
+
+| # | Run | Zip | Commit | System | Codabench |
+|---|---|---|---|---|---|
+| s01 | `private-sub10` | `submission_private_s01-sub10_20261221-1155_34f6646.zip` | 34f6646 (code v15) | Sub #10 recipe (3.894B) | pending |

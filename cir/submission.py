@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import csv
 import json
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
@@ -45,9 +47,22 @@ def _strip(img_id: str) -> str:
     return img_id[len(IMG_PREFIX):] if img_id.startswith(IMG_PREFIX) else img_id
 
 
-def write_submission(ranked: dict[str, list[str]], path: str | Path, fmt: str = "codabench", k: int = 50) -> Path:
+def submission_zip_name(split: str, run: str, when: datetime | None = None, commit: str | None = None) -> str:
+    """Versioned Codabench zip name: submission_<split>_<run>_<UTC yyyymmdd-HHMM>_<commit>.zip.
+    Codabench accepts any zip name; only submission.csv at the zip root matters."""
+    from cir._version import code_version
+    when = when or datetime.now(timezone.utc)
+    slug = re.sub(r"[^A-Za-z0-9.-]+", "-", run).strip("-")
+    if slug.startswith(f"{split}-"):  # run "private-s01-sub10" -> submission_private_s01-sub10_...
+        slug = slug[len(split) + 1:]
+    return f"submission_{split}_{slug}_{when:%Y%m%d-%H%M}_{commit or code_version()}.zip"
+
+
+def write_submission(ranked: dict[str, list[str]], path: str | Path, fmt: str = "codabench", k: int = 50,
+                     zip_name: str | None = None, manifest: dict | None = None) -> Path:
     """Write the top-k (deduplicated, rank order) per query. k must be in 1..50.
-    fmt=codabench also writes <path dir>/submission.zip containing the csv as submission.csv."""
+    fmt=codabench also writes <path dir>/<zip_name> (default submission.zip; see submission_zip_name) containing
+    the csv as submission.csv, and, if manifest is given, <zip stem>.json next to it (what produced the file)."""
     if not 1 <= k <= MAX_K:
         raise ValueError(f"k must be in [1, {MAX_K}], got {k}")
     path = Path(path)
@@ -59,8 +74,14 @@ def write_submission(ranked: dict[str, list[str]], path: str | Path, fmt: str = 
             w.writerow(CODABENCH_HEADER)
             for qid, ids in ranked.items():
                 w.writerow([qid, json.dumps(_dedupe(ids)[:k])])
-        with zipfile.ZipFile(path.parent / "submission.zip", "w", zipfile.ZIP_DEFLATED) as z:
+        zp = path.parent / (zip_name or "submission.zip")
+        with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(path, "submission.csv")
+        if manifest is not None:
+            from cir._version import code_version
+            meta = {"zip": zp.name, "commit": code_version(), "written_utc": datetime.now(timezone.utc).isoformat(),
+                    "n_queries": len(ranked), "k": k, **manifest}
+            zp.with_suffix(".json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     elif fmt == "csv":
         with open(path, "w", encoding="utf-8", newline="") as f:
             w = csv.writer(f)

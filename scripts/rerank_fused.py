@@ -23,7 +23,7 @@ from cir.config import OUTPUTS  # noqa: E402
 from cir.data import load_image_index, load_queries  # noqa: E402
 from cir.metrics import evaluate, selection_score  # noqa: E402
 from cir.rerank import combine  # noqa: E402
-from cir.submission import validate_submission, write_submission  # noqa: E402
+from cir.submission import submission_zip_name, validate_submission, write_submission  # noqa: E402
 
 
 def rerank_lists(s1: dict, have: dict, top_k: int, weight: float) -> tuple[dict, int]:
@@ -101,7 +101,11 @@ def main(argv=None):
             m = evaluate(rk, gt, subsets)
             print({k: round(v, 2) for k, v in m.items() if not k.startswith("Rfrac")})
             json.dump(m, open(dst / "metrics.json", "w"), indent=1)
-        sp = write_submission(rk, dst / "submission.csv", fmt="codabench")
+        zname = submission_zip_name(split, dst.name)
+        sp = write_submission(rk, dst / "submission.csv", fmt="codabench", zip_name=zname,
+                              manifest={"split": split, "run": dst.name, "script": "rerank_fused.py",
+                                        "top_k": a.top_k, "weight": a.weight, "stage1_run": a.run})
+        print("submission zip:", dst / zname)
         ids = [i for i, _ in load_image_index(CODABENCH / SPLIT_DIRS[split] / "images.csv")]
         print(f"re-ranked {n}/{len(rk)} queries; validation:", validate_submission(sp, queries, ids) or "OK",
               "->", dst)

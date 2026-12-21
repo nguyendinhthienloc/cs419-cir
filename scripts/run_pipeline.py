@@ -819,12 +819,14 @@ class Pipeline:
             log("metrics stage1: " + " ".join(f"{k}={out['stage1'][k]:.2f}" for k in keys if k in out["stage1"]))
 
     def run_submit(self):
-        from cir.submission import validate_submission, write_submission
+        from cir.submission import submission_zip_name, validate_submission, write_submission
         o = self.cfg["output"]
         fmt, k = o.get("format", "codabench"), int(o.get("k", 50))
         final, _, _ = self.rankings()
         path = self.run_dir / ("submission.json" if fmt == "cirr_json" else "submission.csv")
-        write_submission(final, path, fmt=fmt, k=k)
+        zname = submission_zip_name(self.split, self.run_dir.name) if fmt == "codabench" else None
+        write_submission(final, path, fmt=fmt, k=k, zip_name=zname,
+                         manifest={"split": self.split, "run": self.run_dir.name, "script": "run_pipeline.py"})
         problems = validate_submission(path, self.queries, self.corpus_ids, k=k)
         partial = len(self.queries) < len(self.all_queries)
         log(f"stage=submit wrote {path} ({len(final)} queries, k={k}, fmt={fmt}); "

@@ -28,3 +28,8 @@ The user pays for Colab compute units (CU). An idle or lost GPU wastes their mon
 - **Data rules:** never train or tune on PinPoint. Never train on CIRR val; it is the public test set. Choose epochs on the CIRR train-dev split.
 - **Budget:** at most 4B parameters in total across the final pipeline.
 - **Codabench:** 5 submissions/day. The user uploads.
+- **Version every artifact (naming convention):**
+  - Run names: `<split>-sNN-<tag>`, NN counting that phase's submissions (`private-s01-sub10`, `private-s02-...`). Never reuse a run name.
+  - Submission zips are written as `submission_<split>_<run>_<UTC yyyymmdd-HHMM>_<commit>.zip` with a `.json` manifest (commit, models, weights, argv) beside them (`cir.submission.submission_zip_name`). Never hand the user a bare `submission.zip`.
+  - Code zips on Drive: `cs419-cir-vNN.zip`, NN +1 per upload, built from a commit (its hash is stamped into `cir/_version.py`).
+  - Every uploaded submission gets a row in the EXPERIMENTS.md submission table: run, zip name, commit, score.
