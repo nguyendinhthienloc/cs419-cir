@@ -396,3 +396,16 @@ Key findings for PinPoint:
 - FashionIQ val gallery embeddings cached to Drive (`cache/fiq_val_demo/`) for Option D's live Edit-to-Search product demo.
 
 Biggest gains: the trained head and BGE-VL (+0.138), then fine-tuning BGE-VL (+0.043). Re-ranking added +0.017; replacing Qwen2-VL with zero-shot Qwen3-VL-Embedding-2B added +0.004 while dropping query latency by ~15×; query-side LoRA on Qwen3-VL-Embedding-2B added another +1.56 R@1 / +1.07 mAP@10 locally.
+
+## 22. PinPoint private-phase submission (2026-12-21, L4)
+
+Public-phase scores do not carry over: the private phase scores PinPoint (7,635 queries, 1,006 with two reference images; 109,600 gallery images given as Pinterest URLs). The Sub #10 system was re-run unchanged on it: no training or tuning on PinPoint, and none was possible (no gt).
+
+- **Images:** `scripts/fetch_pinpoint.py`, 64 threads on a CPU runtime: 109,598 / 109,600 in 9.2 min (~198 img/s), 7.4 GB; zipped to Drive `data/pinpoint_images.zip` (7.04 GB). 2 URLs return HTTP 403 (`1269714d…`, `a5b5625b…`; neither is a reference image); they load as gray placeholders.
+- **Embedding (L4, 08:12–11:55 UTC, two jobs in parallel):**
+  - SigLIP2-so400m index + instruction/reference embeddings (`embed_siglip_split.py` logic): ~82 min while sharing the GPU.
+  - BGE-VL-large-ft (5 ep) ~32 min, BGE-VL-base-ft (CIRR+FIQ) ~13 min (`eval_retriever.py --split private`).
+  - Qwen3-VL-Embedding-2B: base-model gallery 3 h 25 min (27,400 batches of 4; CPU image decoding was the bottleneck once alone on the GPU), then 7,635 queries with the `llm-s1200` LoRA in 14 min. Adapter fingerprint `69788232-35fd24a8…` = the s1200 file.
+- **Fusion:** `write_fused.py --split private --run private-sub10 --siglip-weights 0,0,3,5 --extra qwen3-vl-emb-2b-ft bge-vl-large-ft bge-vl-base-ft --weights 1,1.5,1.5,1.5 --neg-lambda 0.5` (3.894B). Negation fired on 323 queries (230 unique phrases). Validation OK: 7,635 rows × 50 ids, no query lists its own reference image.
+- Without Qwen3 (SigLIP + BGE-VL ×2 only, a smoke test of the negation path), 59.4% of queries keep the same top-1, so the Qwen3 term changes the ranking a lot.
+- Output: `outputs/private-sub10/submission.zip` (https://drive.google.com/file/d/1djTbQy7Fpnx7l1_f7VVDVj-3LWwRw_XV/view). Score: pending (the user uploads).
