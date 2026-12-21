@@ -415,3 +415,4 @@ Public-phase scores do not carry over: the private phase scores PinPoint (7,635 
 | # | Run | Zip | Commit | System | Codabench |
 |---|---|---|---|---|---|
 | s01 | `private-sub10` | `submission_private_s01-sub10_20261221-1155_34f6646.zip` | 34f6646 (code v15) | Sub #10 recipe (3.894B) | pending |
+| s02 | `private-s02-noinstr` | `submission_private_s02-noinstr_20261221-1206_7e997f2.zip` | 7e997f2 (code v16) | s01 without the SigLIP instruction term (`--siglip-weights 0,0,0,5`); chosen from FashionIQ val §21 (instr term −1.48 R@1 cross-domain), before any PinPoint score. 89.6% same top-1 as s01, 93.4% top-10 overlap | pending |
