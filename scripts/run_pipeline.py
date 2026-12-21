@@ -40,7 +40,7 @@ import numpy as np
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from cir.config import CACHE, CODABENCH, DATA, OUTPUTS, REPO, ROOT, load_config  # noqa: E402
+from cir.config import CACHE, CODABENCH, DATA, IMAGE_ROOT, OUTPUTS, REPO, ROOT, load_config  # noqa: E402
 from cir.data import load_cirr_official, load_gt, load_image_index, load_queries  # noqa: E402
 from cir.metrics import evaluate, recall_subset_at_k  # noqa: E402
 from cir.params import CAP, assert_budget, count_params  # noqa: E402
@@ -450,7 +450,7 @@ class Pipeline:
         if self._store is None:
             from cir.data import ImageStore
             t = time.time()
-            root = self.cfg.get("data", {}).get("image_root")
+            root = self.cfg.get("data", {}).get("image_root") or IMAGE_ROOT
             shards = sorted((DATA / "hf" / "cirr_imgs" / "data").glob(f"{HF_SPLITS[self.split]}-*.parquet")) if self.split in HF_SPLITS else []
             if root:
                 self._store = ImageStore.from_folder(root, self.images_csv)

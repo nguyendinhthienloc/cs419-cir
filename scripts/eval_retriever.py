@@ -78,7 +78,7 @@ import numpy as np  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from run_pipeline import (CODABENCH, DATA, CACHE, OUTPUTS, HF_SPLITS, SPLIT_DIRS, gpu_name,  # noqa: E402
+from run_pipeline import (CODABENCH, DATA, CACHE, IMAGE_ROOT, OUTPUTS, HF_SPLITS, SPLIT_DIRS, gpu_name,  # noqa: E402
                           load_emb, load_ground_truth, read_json, tag, write_json)
 from cir.data import ImageStore, Query, load_image_index, load_queries  # noqa: E402
 from cir.metrics import evaluate  # noqa: E402
@@ -673,6 +673,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, choices=list(MODELS))
     ap.add_argument("--split", default="public", choices=["public", "private"])
+    ap.add_argument("--image-root", default=None,
+                    help="image folder (default: $CIR_IMAGE_ROOT, else HF parquet, else $CIR_ROOT/data/images)")
     ap.add_argument("--limit", type=int, default=None, help="first N queries (the gallery is always full)")
     ap.add_argument("--batch", type=int, default=None, help="batch size (default: 64 BGE-VL, 8 GME, 4 Qwen3-VL)")
     ap.add_argument("--device", default=None)
@@ -712,7 +714,9 @@ def main(argv=None):
         nonlocal store
         if store is None:
             shards = sorted((DATA / "hf" / "cirr_imgs" / "data").glob(f"{HF_SPLITS[a.split]}-*.parquet")) if a.split in HF_SPLITS else []
-            if shards:
+            if a.image_root or IMAGE_ROOT:
+                store = ImageStore.from_folder(a.image_root or IMAGE_ROOT, images_csv)
+            elif shards:
                 store = ImageStore.from_parquet(shards, images_csv)
             elif (DATA / "images").exists():
                 store = ImageStore.from_folder(DATA / "images", images_csv)

@@ -113,7 +113,22 @@ class ImageStore:
     def from_folder(cls, root: str | Path, images_csv: str | Path) -> "ImageStore":
         root = Path(root)
         index = dict(load_image_index(images_csv))
-        return cls(list(index), lambda i: Image.open(root / local_path(index[i])))
+        missing: list[str] = []
+
+        def load(i: str) -> Image.Image:
+            try:
+                return Image.open(root / local_path(index[i]))
+            except FileNotFoundError:
+                # PinPoint: a few gallery URLs are gone (HTTP 403). Keep the id in the corpus with a flat gray
+                # image, which ranks near the bottom, instead of crashing a 110K-image encode.
+                if i not in missing:
+                    missing.append(i)
+                    print(f"[ImageStore] missing image {i} -> gray placeholder ({len(missing)} so far)", flush=True)
+                return Image.new("RGB", (224, 224), (128, 128, 128))
+
+        store = cls(list(index), load)
+        store.missing = missing
+        return store
 
     @classmethod
     def from_parquet(cls, parquet_files: Iterable[str | Path], images_csv: str | Path,
