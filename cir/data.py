@@ -86,6 +86,15 @@ def load_cirr_official(path: str | Path, split_prefix: str = VAL_Q_PREFIX):
     return gt, subsets
 
 
+def local_path(location: str) -> str:
+    """Codabench `location` -> path under the image root. Local paths pass through; a URL (PinPoint:
+    https://i.pinimg.com/736x/af/d9/de/<hash>.jpg) maps to its URL path (736x/af/d9/de/<hash>.jpg),
+    which is where scripts/fetch_pinpoint.py saves it."""
+    if "://" in location:
+        location = location.split("://", 1)[1].split("/", 1)[1].split("?", 1)[0]
+    return location.lstrip("/")
+
+
 class ImageStore:
     """image_id -> PIL.Image. Backed by a folder (Codabench `location`) or HF parquet shards."""
 
@@ -104,7 +113,7 @@ class ImageStore:
     def from_folder(cls, root: str | Path, images_csv: str | Path) -> "ImageStore":
         root = Path(root)
         index = dict(load_image_index(images_csv))
-        return cls(list(index), lambda i: Image.open(root / index[i].lstrip("/")))
+        return cls(list(index), lambda i: Image.open(root / local_path(index[i])))
 
     @classmethod
     def from_parquet(cls, parquet_files: Iterable[str | Path], images_csv: str | Path,

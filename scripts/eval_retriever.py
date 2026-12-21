@@ -672,7 +672,7 @@ def rank_with_subsets(Q: np.ndarray, G: np.ndarray, queries: list[Query], corpus
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, choices=list(MODELS))
-    ap.add_argument("--split", default="public", choices=["public"])
+    ap.add_argument("--split", default="public", choices=["public", "private"])
     ap.add_argument("--limit", type=int, default=None, help="first N queries (the gallery is always full)")
     ap.add_argument("--batch", type=int, default=None, help="batch size (default: 64 BGE-VL, 8 GME, 4 Qwen3-VL)")
     ap.add_argument("--device", default=None)
@@ -711,7 +711,7 @@ def main(argv=None):
     def get_store():
         nonlocal store
         if store is None:
-            shards = sorted((DATA / "hf" / "cirr_imgs" / "data").glob(f"{HF_SPLITS[a.split]}-*.parquet"))
+            shards = sorted((DATA / "hf" / "cirr_imgs" / "data").glob(f"{HF_SPLITS[a.split]}-*.parquet")) if a.split in HF_SPLITS else []
             if shards:
                 store = ImageStore.from_parquet(shards, images_csv)
             elif (DATA / "images").exists():

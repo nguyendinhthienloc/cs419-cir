@@ -46,7 +46,7 @@ from cir.metrics import evaluate, recall_subset_at_k  # noqa: E402
 from cir.params import CAP, assert_budget, count_params  # noqa: E402
 
 STAGES = ["index", "querygen", "retrieve", "rerank", "eval", "submit"]
-SPLIT_DIRS = {"public": "public-inputs", "train": "train-data"}
+SPLIT_DIRS = {"public": "public-inputs", "train": "train-data", "private": "private-inputs"}  # private = PinPoint (no gt)
 HF_SPLITS = {"public": "val", "train": "train"}       # royokong/cirr_imgs parquet shard prefix
 OFFICIAL_SPLITS = {"public": "val", "train": "train"}  # cap.rc2.<split>.json
 RERANK_MAX_PIXELS = 200704                             # 256*28*28
@@ -384,6 +384,8 @@ def extend_for_subset(ranked: dict[str, list[str]], subset_rank: dict[str, list[
 def load_ground_truth(split: str):
     """(gt, subsets) or (None, None). Codabench gt.csv first, else the official CIRR json."""
     gt_csv = CODABENCH / SPLIT_DIRS[split] / "gt.csv"
+    if split not in OFFICIAL_SPLITS:  # private (PinPoint): gt only if a gt.csv is ever released
+        return (load_gt(gt_csv), None) if gt_csv.exists() else (None, None)
     off = DATA / "cirr_official" / f"cap.rc2.{OFFICIAL_SPLITS[split]}.json"
     prefix = f"cirr:{OFFICIAL_SPLITS[split]}:q:"
     if gt_csv.exists():
@@ -449,7 +451,7 @@ class Pipeline:
             from cir.data import ImageStore
             t = time.time()
             root = self.cfg.get("data", {}).get("image_root")
-            shards = sorted((DATA / "hf" / "cirr_imgs" / "data").glob(f"{HF_SPLITS[self.split]}-*.parquet"))
+            shards = sorted((DATA / "hf" / "cirr_imgs" / "data").glob(f"{HF_SPLITS[self.split]}-*.parquet")) if self.split in HF_SPLITS else []
             if root:
                 self._store = ImageStore.from_folder(root, self.images_csv)
             elif shards:
