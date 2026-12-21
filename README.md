@@ -1,6 +1,6 @@
 # Codabench project: Composed Image Retrieval (CIR)
 
-Source: [CS419-Project-Description.pdf](CS419-Project-Description.pdf) (CS419, 24APCS, Fall 2026).
+Source: [CS419-Project-Description.pdf](docs/CS419-Project-Description.pdf) (CS419, 24APCS, Fall 2026).
 
 ## Task
 - **Input:** a reference image (or several) plus a text modification query, e.g. "same dress but in red".
@@ -32,14 +32,33 @@ Source: [CS419-Project-Description.pdf](CS419-Project-Description.pdf) (CS419, 2
 ## Link to the seminar (worth exploring)
 HyDE's idea of generating the target and then searching with it carries over to CIR. Training-free zero-shot CIR methods such as CIReVL (Karthik et al., ICLR 2024) caption the reference image, ask an LLM to rewrite that caption with the modification text into a **description of the target image**, and retrieve with CLIP text-to-image. The generated caption plays the role of HyDE's hypothetical document. Check the parameter count of the captioner + LLM + CLIP against the 4B cap.
 
-## Still unknown (fill in)
-- Codabench competition URL and submission file format
-- Team members; whether the team has a GPU
-- Current baseline scores on the CIRR public test
+## Status
+- Codabench: https://www.codabench.org/competitions/18798/ . Public phase (CIRR val): best **0.7558** (Sub #10). Private phase (PinPoint): in progress.
+- Current state and next steps: [docs/HANDOFF.md](docs/HANDOFF.md). Every result: [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md).
 
 ## Repository layout
-- `cir/`: pipeline package (data, index, retrieve, querygen, rerank, metrics, submission)
-- `scripts/`: data fetch, pipeline CLI, fusion tuning
-- `notebooks/colab_run.ipynb`: end-to-end run on Colab with data on Google Drive
-- `data/codabench/`: Codabench CSVs (queries, image index, train gt)
-- `docs/ARCHITECTURE.md`: design and module contracts; `docs/AI_USAGE.md`: AI disclosure log
+| Path | Contents |
+|---|---|
+| `cir/` | Pipeline package: data, index, retrieve, combiner, querygen, rerank, metrics, submission, config |
+| `scripts/` | CLIs: data fetch (`fetch_*`), pipeline (`run_pipeline`), per-model embedding (`eval_retriever`), training (`finetune_*`, `train_combiner`, `embed_train`), fusion (`fuse_extra`, `tune_fusion`, `write_fused`, `rerank_fused`), evals (`eval_negation`, `eval_cascade`) |
+| `configs/default.yaml` | Pipeline settings (models, fusion weights, split) |
+| `data/codabench/` | Codabench CSVs: `public-inputs/` (CIRR val), `private-inputs/` (PinPoint, image URLs), `train-data/` (CIRR train + gt). Downloaded zips sit here too (git-ignored) |
+| `tests/` | pytest suite |
+| `demo/` | Edit-to-Search bonus demo (`app.py`, `engine.py`) |
+| `notebooks/colab_run.ipynb` | End-to-end Colab run with data on Google Drive |
+| `report/` | LaTeX report (`main.tex`, `sections/`); build with `latexmk` |
+| `docs/` | Handoff, experiments, architecture, sources, AI-use log, research notes, reviews, course brief |
+
+Large files (images, caches, checkpoints, outputs) live on Google Drive under `$CIR_ROOT`, not in git. Set `CIR_ROOT` to the Drive folder on Colab and `CIR_IMAGE_ROOT` to a local image folder (see `cir/config.py`).
+
+## Reproduce the PinPoint submission (Sub #10 recipe)
+```bash
+python scripts/fetch_pinpoint.py                       # 109,600 images; 2 URLs return 403 (gray placeholders)
+export CIR_IMAGE_ROOT=$CIR_ROOT/data/images   # where fetch_pinpoint.py saved them
+# copy cache/finetuned/qwen3-vl-emb-2b-lora-llm-s1200/* into cache/finetuned/qwen3-vl-emb-2b-lora/
+python scripts/embed_siglip_split.py --split private   # SigLIP2 index + instruction/reference embeddings
+for m in qwen3-vl-emb-2b-ft bge-vl-large-ft bge-vl-base-ft; do
+  python scripts/eval_retriever.py --model $m --split private; done
+python scripts/write_fused.py --split private --run private-sub10 --siglip-weights 0,0,3,5 \
+  --extra qwen3-vl-emb-2b-ft bge-vl-large-ft bge-vl-base-ft --weights 1,1.5,1.5,1.5 --neg-lambda 0.5
+```

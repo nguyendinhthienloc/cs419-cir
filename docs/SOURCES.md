@@ -68,7 +68,7 @@ Further CIR papers are discussed in the research notes but not built on. Their l
 | Other Python libraries | numpy, pandas, pyarrow, Pillow, tqdm, PyYAML, sentencepiece, protobuf, pytest (`requirements.txt`) | Cite as software if needed | (none) |
 | Google Colab Pro | NVIDIA L4 (23 GB) for indexing, captioning, re-ranking and fine-tuning. Local development on an RTX 5060 Laptop (8 GB) | https://colab.research.google.com/ (no paper) | (none) |
 | Codabench | Course competition hosting the CIRR public phase and the PinPoint private test. Our best public score was 0.73955 (2nd) | Platform: Xu et al., Patterns 2022, arXiv [2110.05802](https://arxiv.org/abs/2110.05802); public instance https://www.codabench.org/. Competition: https://www.codabench.org/competitions/18798/ (phase 31741 "Training - Public Test") | `xu2022codabench` |
-| Course brief | `CS419-Project-Description.pdf`: ≤4B total params, no proprietary APIs, PinPoint as private test | (course document) | (none) |
+| Course brief | `docs/CS419-Project-Description.pdf`: ≤4B total params, no proprietary APIs, PinPoint as private test | (course document) | (none) |
 
 ## 5. Items I could not verify
 

@@ -1,5 +1,7 @@
 # CLAUDE.md: CS419 CIR project
 
+**Start here:** read `docs/HANDOFF.md` (current state, next steps, where everything lives), then `docs/EXPERIMENTS.md`. Tool/MCP setup: `docs/TOOLING.md`.
+
 ## GPU / Colab rules (learned the hard way, 2026-12-12)
 
 The user pays for Colab compute units (CU). An idle or lost GPU wastes their money. Follow these every time:

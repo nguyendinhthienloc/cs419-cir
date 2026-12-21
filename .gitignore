@@ -17,3 +17,4 @@ __pycache__/
 .ipynb_checkpoints/
 # report build artifacts
 report/build/
+report/main.pdf
