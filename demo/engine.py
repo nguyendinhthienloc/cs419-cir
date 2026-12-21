@@ -647,8 +647,8 @@ def build_engine(cfg: EngineConfig, log: Callable[[str], None] = _log) -> Engine
             CACHE / tag(q3_base_id) / "index_public.npz" if use_index else None,
             None, Path(cfg.cache_dir), min(cfg.batch, 16), log,
         )
-        # Sub #7 tuned weights (1 / 2.5 / 2.0 / 2.0) for LoRA; Sub #6 (1 / 1.5 / 1.5 / 1.5) for zero-shot
-        w_s, w_l, w_b, w_q3 = (1.0, 2.5, 2.0, 2.0) if has_ft else (1.0, 1.5, 1.5, 1.5)
+        # Sub #10 (LoRA llm-s1200, best: 0.7558) and Sub #6 (zero-shot) both use 1 / 1.5 / 1.5 / 1.5
+        w_s, w_l, w_b, w_q3 = (1.0, 1.5, 1.5, 1.5)
         q3_loaded = (q3_name, q3_enc, q3_G, w_q3)
         info["params"][q3_name] = q3_params
 

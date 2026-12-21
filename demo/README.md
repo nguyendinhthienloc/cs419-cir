@@ -95,7 +95,7 @@ re-rank scores.
 | 5 | 1:35–1:55 | Upload two images (a striped shirt and a plain dress) with "the pattern of image 1 on the shape of image 2" | Multi-image input. Both references go to the VLM, labelled Image 1 and Image 2. |
 | 6 | 1:55–2:20 | Restart with `--gallery folder:/content/extra/fiq` (FashionIQ) and do one fashion query, e.g. "same dress, shorter and in blue" | A shop-like domain, same code. Any image folder works. |
 | 7 | 2:20–2:45 | Switch to lite mode (or show the local 8 GB run). Then show `outputs/cascade/cascade.png` | Lite mode answers in about 0.1 s on a laptop GPU. The cascade plot shows R@1 against ms/query when only uncertain queries are re-ranked: most of the re-rank gain at a fraction of its cost. |
-| 8 | 2:45–3:00 | Closing card: params (≤ 4B), Codabench 0.7396 (2nd place) | Takeaways and what comes next. |
+| 8 | 2:45–3:00 | Closing card: params (3.894B ≤ 4B), Codabench public 0.7558 (Sub #10) and the PinPoint score | Takeaways and what comes next. |
 
 Record at 1080p with the browser zoomed to 90 %, and pre-warm each mode with one search so the first-call
 model warm-up (about 1 s) is not in the shot.
