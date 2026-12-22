@@ -67,6 +67,8 @@ os.environ['HF_HOME'] = '/content/hf'
 !python demo/app.py --full --gallery cirr-val --share
 # shop-like gallery: FashionIQ images (25K; the first run embeds them with all three towers, roughly 15–25 min on an L4; then cached)
 !python demo/app.py --full --gallery folder:/content/extra/fiq --share
+# + "Deep search" checkbox: Qwen3-VL-Reranker-2B re-scores the top 20 (the s03 re-rank; about 4.5 GB more GPU memory)
+!python demo/app.py --qwen3-emb --deep --gallery cirr-val --share
 ```
 
 The `*.gradio.live` link printed in the cell output is valid for 72 h. Keep the cell running while you use it.
