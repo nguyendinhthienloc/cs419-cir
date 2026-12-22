@@ -229,6 +229,44 @@ def test_full_mode_rerank_only_head(gallery):
     assert [h.rank for h in scored] == [1, 2]              # re-ranked head stays above the tail
 
 
+class FakeQwen3Reranker:
+    """Qwen3VLReranker stand-in: inputs() records the call, score() favours one candidate."""
+
+    def __init__(self, favourite):
+        self.favourite, self.calls = favourite, []
+
+    def inputs(self, text, refs, cands):
+        self.calls.append((text, len(refs), len(cands)))
+        return [c.getpixel((0, 0)) for c in cands]
+
+    def score(self, enc):
+        return [5.0 if px == COLOURS.get(self.favourite) else 0.0 for px in enc]
+
+
+def test_deep_search_reranks_head(gallery):
+    fake = FakeQwen3Reranker(favourite=None)
+    eng = make_engine(gallery)
+    eng.deep, eng.deep_k, eng.deep_weight = E.Qwen3RerankStage(fake, batch=3), 4, 100.0  # reranker decides
+    lite = [h.image_id for h in eng.search(["red", "green"], "make it blue", k=4, avoid="").results]
+    fake.favourite = lite[3]                               # the reranker loves stage-1's #4
+    res = eng.search(["red", "green"], "make it blue", k=4, avoid="", deep=True)
+    assert res.deep and "deep_rerank" in res.timings and "vlm_rerank" not in res.timings
+    assert [h.image_id for h in res.results][0] == lite[3]
+    assert fake.calls == [("make it blue", 2, 3), ("make it blue", 2, 1)]   # batches of 3, both refs passed
+    assert all(h.rerank_score is not None for h in res.results)
+
+
+def test_deep_search_replaces_vlm_rerank_and_needs_reranker(gallery):
+    eng = make_engine(gallery, vlm=FakeVLM(favourite="white"))
+    with pytest.raises(ValueError):
+        eng.search(["red"], "blue", deep=True)
+    eng.deep, eng.deep_k = E.Qwen3RerankStage(FakeQwen3Reranker("yellow")), 3
+    res = eng.search(["red"], "make it blue", k=3, mode="full", avoid="", deep=True)
+    assert res.caption == "a blue square" and "vlm_rerank" not in res.timings and "deep_rerank" in res.timings
+    deep_lite = eng.search(["red"], "make it blue", k=3, avoid="", deep=True)  # same ranking: VLM re-rank skipped
+    assert [h.image_id for h in res.results] == [h.image_id for h in deep_lite.results]
+
+
 # ----------------------------------------------------------------------------- gallery + caching
 
 def test_gallery_embeddings_cache_roundtrip(gallery, tmp_path):
@@ -285,6 +323,10 @@ def test_app_ui_builds_with_fake_engine(gallery):
     res = eng.search(["red"], "blue", k=3, mode="full", avoid="")
     md = app.stats_markdown(res, eng)
     assert "total" in md and "re-rank" in md
+    eng.deep, eng.deep_k = E.Qwen3RerankStage(FakeQwen3Reranker("blue")), 3
+    assert app.build_ui(eng, n_browse=4) is not None
+    md = app.stats_markdown(eng.search(["red"], "blue", k=3, avoid="", deep=True), eng)
+    assert "deep search" in md
 
 
 def test_qwen3_emb_term_single_and_multi_image(gallery):

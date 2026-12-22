@@ -16,6 +16,12 @@ lite: no VLM, so tw = 0. full: Qwen2-VL-2B writes the target caption (HyDE, cir.
 (cir.rerank.combine). Weights are those tuned on CIRR val (docs/EXPERIMENTS.md section 12-13); the lite mode keeps
 them although it drops the caption term (untuned there).
 
+Deep search (optional, --deep): Qwen3-VL-Reranker-2B (scripts/rerank_qwen3.py, the recipe of private
+submission s03) re-scores the stage-1 top `deep_k`; final = z(stage1) + deep_weight * z(rerank) on that head,
+deep_weight 1.0 as in s03. It replaces the Qwen2-VL yes/no re-rank when both are on (the HyDE caption stays).
+The demo loads the reranker's full vocabulary: user text is open-ended, while the pruned vocabulary of s03 only
+covers the PinPoint instructions.
+
 Several reference images: BGE-VL embeds each (reference, edit) pair and averages the unit query embeddings (as
 scripts/eval_retriever.encode_queries); SigLIP averages the reference image embeddings (run_pipeline.ref_embeddings).
 The VLM sees all of them, labelled "Image 1 (reference):", "Image 2 (reference):".
@@ -379,6 +385,20 @@ class VLMStage:
         return out
 
 
+class Qwen3RerankStage:
+    """Deep search: a scripts/rerank_qwen3.Qwen3VLReranker scoring (refs + edit, candidate) pairs, `batch` at a time."""
+
+    def __init__(self, reranker, batch: int = 10):
+        self.rr, self.batch = reranker, batch
+
+    def rerank(self, refs: list, text: str, cands: list[str], gallery: Gallery) -> list[float]:
+        out: list[float] = []
+        for s in range(0, len(cands), self.batch):
+            chunk = [gallery.get(c) for c in cands[s:s + self.batch]]
+            out += [float(x) for x in self.rr.score(self.rr.inputs(text, list(refs), chunk))]
+        return out
+
+
 # ----------------------------------------------------------------------------- engine
 
 @dataclass
@@ -399,6 +419,7 @@ class SearchResult:
     caption: str | None = None
     avoid: list[str] = field(default_factory=list)
     mode: str = "lite"
+    deep: bool = False
 
     def __iter__(self):                # `results, timings = engine.search(...)`
         return iter((self.results, self.timings))
@@ -442,7 +463,8 @@ class Engine:
     """Composed retrieval over one gallery. `terms` are BGETerm / SigLIPTerm; `vlm` a VLMStage (full mode)."""
 
     def __init__(self, gallery: Gallery, terms: list, vlm: VLMStage | None = None, neg_lambda: float = 0.5,
-                 rerank_k: int = 20, rerank_weight: float = 0.5, cuda: bool = False, info: dict | None = None):
+                 rerank_k: int = 20, rerank_weight: float = 0.5, cuda: bool = False, info: dict | None = None,
+                 deep: Qwen3RerankStage | None = None, deep_k: int = 20, deep_weight: float = 1.0):
         if not terms:
             raise ValueError("the engine needs at least one score term")
         for t in terms:
@@ -452,6 +474,7 @@ class Engine:
         self.neg_lambda, self.rerank_k, self.rerank_weight = float(neg_lambda), int(rerank_k), float(rerank_weight)
         self.cuda = cuda
         self.info = info or {}
+        self.deep, self.deep_k, self.deep_weight = deep, int(deep_k), float(deep_weight)
 
     @property
     def modes(self) -> list[str]:
@@ -480,7 +503,8 @@ class Engine:
         return imgs, ids
 
     def search(self, ref_images: Sequence, text: str, avoid: str | Sequence[str] | None = None, k: int = 12,
-               mode: str = "lite", neg_lambda: float | None = None, exclude: Iterable[str] = ()) -> SearchResult:
+               mode: str = "lite", neg_lambda: float | None = None, exclude: Iterable[str] = (),
+               deep: bool = False) -> SearchResult:
         """Top-k gallery images for reference image(s) + an edit.
 
         ref_images: 1-2 items, each a PIL image or a gallery id (gallery ids are excluded from the results).
@@ -488,11 +512,14 @@ class Engine:
             ("without X", "no X", "not X"); "" or [] = no negation.
         mode: "lite" (no VLM) or "full" (HyDE caption + VLM re-rank of the top `rerank_k`).
         exclude: further gallery ids never to return (e.g. earlier references in a session).
+        deep: re-score the stage-1 top `deep_k` with Qwen3-VL-Reranker (needs the engine built with deep=...).
         """
         if mode not in ("lite", "full"):
             raise ValueError(f"mode must be lite or full, not {mode!r}")
         if mode == "full" and self.vlm is None:
             raise ValueError("full mode needs the VLM: build the engine with mode='full'")
+        if deep and self.deep is None:
+            raise ValueError("deep search needs the reranker: start the demo with --deep")
         text = " ".join((text or "").split())
         imgs, ref_ids = self._resolve_refs(ref_images)
         if not imgs:
@@ -535,19 +562,21 @@ class Engine:
                 if j is not None:
                     S[j] = -np.inf
             n_valid = int(np.isfinite(S).sum())
-            head = max(k, self.rerank_k if mode == "full" else 0)
+            head = max(k, self.deep_k if deep else (self.rerank_k if mode == "full" else 0))
             head = min(head, n_valid)
             order = np.argsort(-S, kind="stable")[:head]
         stage1 = S[order].astype(np.float64)
         final = stage1.copy()
         rr = None
-        if mode == "full" and len(order):
-            r = min(self.rerank_k, len(order))
+        if (deep or mode == "full") and len(order):
+            stage_name, scorer, rk, w = (("deep_rerank", self.deep, self.deep_k, self.deep_weight) if deep else
+                                         ("vlm_rerank", self.vlm, self.rerank_k, self.rerank_weight))
+            r = min(rk, len(order))
             cands = [self.gallery.ids[j] for j in order[:r]]
-            with clock.stage("vlm_rerank"):
-                rr = np.asarray(self.vlm.rerank(imgs, text, cands, self.gallery), np.float64)
+            with clock.stage(stage_name):
+                rr = np.asarray(scorer.rerank(imgs, text, cands, self.gallery), np.float64)
             from cir.rerank import combine
-            final = combine(stage1[None, :], rr[None, :], self.rerank_weight)[0]
+            final = combine(stage1[None, :], rr[None, :], w)[0]
             new = np.argsort(-final, kind="stable")
             order, stage1, final = order[new], stage1[new], final[new]
             rr = np.concatenate([rr, np.full(len(new) - r, np.nan)])[new]
@@ -563,7 +592,7 @@ class Engine:
         peak = dict(clock.mem)
         if peak:
             peak["max"] = max(peak.values())
-        return SearchResult(hits, timings, peak, caption, phrases, mode)
+        return SearchResult(hits, timings, peak, caption, phrases, mode, bool(deep))
 
 
 # ----------------------------------------------------------------------------- real-model factory
@@ -582,6 +611,9 @@ class EngineConfig:
     neg_lambda: float = 0.5
     rerank_k: int = 20
     rerank_weight: float = 0.5
+    deep: bool = False                      # load Qwen3-VL-Reranker-2B for the "Deep search" toggle
+    deep_k: int = 20
+    deep_weight: float = 1.0                # s03
     device: str | None = None
     cache_dir: str = str(DEMO_CACHE)
     batch: int = 32
@@ -691,6 +723,14 @@ def build_engine(cfg: EngineConfig, log: Callable[[str], None] = _log) -> Engine
         info["params"][cfg.vlm_id] = q.num_params()
         log(f"loaded {cfg.vlm_id} ({time.perf_counter() - t:.1f}s, {q.num_params() / 1e9:.2f}B params)")
         vlm = VLMStage(q)
+    deep = None
+    if cfg.deep:
+        import rerank_qwen3 as rq
+        t = time.perf_counter()
+        rr = rq.Qwen3VLReranker(device=device)
+        info["params"][rq.MODEL_ID] = rr.num_params()
+        log(f"loaded {rq.MODEL_ID} ({time.perf_counter() - t:.1f}s, {rr.num_params() / 1e9:.2f}B params)")
+        deep = Qwen3RerankStage(rr)
     info["weights"] = {t.name: t.weight for t in terms}
     info["total_params"] = int(sum(info["params"].values()))
     if cuda:
@@ -698,9 +738,10 @@ def build_engine(cfg: EngineConfig, log: Callable[[str], None] = _log) -> Engine
         info["resident_gib"] = round(torch.cuda.memory_allocated() / 1024 ** 3, 3)
     log(f"ready in {time.perf_counter() - t0:.1f}s; terms {info['weights']}; "
         f"{info['total_params'] / 1e9:.3f}B params")
-    return Engine(gallery, terms, vlm, cfg.neg_lambda, cfg.rerank_k, cfg.rerank_weight, cuda=cuda, info=info)
+    return Engine(gallery, terms, vlm, cfg.neg_lambda, cfg.rerank_k, cfg.rerank_weight, cuda=cuda, info=info,
+                  deep=deep, deep_k=cfg.deep_k, deep_weight=cfg.deep_weight)
 
 
 __all__ = ["Engine", "EngineConfig", "SearchResult", "Hit", "Gallery", "BGETerm", "Qwen3EmbTerm", "SigLIPTerm",
-           "VLMStage", "build_engine", "open_gallery", "gallery_embeddings", "extract_negations", "parse_avoid",
+           "VLMStage", "Qwen3RerankStage", "build_engine", "open_gallery", "gallery_embeddings", "extract_negations", "parse_avoid",
            "zscore"]

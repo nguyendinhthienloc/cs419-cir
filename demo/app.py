@@ -31,13 +31,14 @@ def _short(image_id: str) -> str:
 def stats_markdown(res: "E.SearchResult", engine: "E.Engine") -> str:
     names = {"vlm_caption": "VLM target caption (HyDE)", "encode_query": "encode query (all towers)",
              "fuse": "z-fuse scores", "negation": "negation (must-avoid)", "rank": "mask + top-k",
-             "vlm_rerank": f"VLM yes/no re-rank (top {engine.rerank_k})", "total": "**total**"}
+             "vlm_rerank": f"VLM yes/no re-rank (top {engine.rerank_k})",
+             "deep_rerank": f"deep search: Qwen3-VL-Reranker (top {engine.deep_k})", "total": "**total**"}
     rows = ["| stage | ms | peak GPU GiB |", "|---|---:|---:|"]
     for k, v in res.timings.items():
         mem = res.peak_mem_gib.get(k)
         rows.append(f"| {names.get(k, k)} | {v:,.1f} | {'' if mem is None else f'{mem:.2f}'} |")
     i = engine.info
-    tail = (f"\n\nMode **{res.mode}** on {i.get('gpu', i.get('device', '?'))}; gallery {i.get('gallery')} "
+    tail = (f"\n\nMode **{res.mode}**{' + deep search' if res.deep else ''} on {i.get('gpu', i.get('device', '?'))}; gallery {i.get('gallery')} "
             f"({i.get('n_gallery')} images); {i.get('total_params', 0) / 1e9:.2f}B params loaded; "
             f"fusion weights {i.get('weights')}.")
     if res.peak_mem_gib:
@@ -85,6 +86,8 @@ def build_ui(engine: "E.Engine", k_default: int = 12, n_browse: int = 48, seed: 
                                     "start with --full for the VLM stages")
                     lam = gr.Slider(0, 2, value=engine.neg_lambda, step=0.05, label="Negation strength λ")
                     k = gr.Slider(4, 48, value=k_default, step=1, label="Results (K)")
+                deep = gr.Checkbox(False, label=f"Deep search (Qwen3-VL-Reranker re-scores the top {engine.deep_k}; "
+                                   "slower, usually better)", visible=engine.deep is not None)
                 with gr.Row():
                     search_btn = gr.Button("Search", variant="primary")
                     reset_btn = gr.Button("New session")
@@ -128,7 +131,7 @@ def build_ui(engine: "E.Engine", k_default: int = 12, n_browse: int = 48, seed: 
                 return refs
             return f
 
-        def run(im1, im2, refs, t, det, src, av, md, lmb, kk, hist):
+        def run(im1, im2, refs, t, det, src, av, md, lmb, kk, dp, hist):
             refs_in = []
             for im, rid in ((im1, refs[0]), (im2, refs[1])):
                 if rid is not None:
@@ -141,14 +144,15 @@ def build_ui(engine: "E.Engine", k_default: int = 12, n_browse: int = 48, seed: 
                 det = ", ".join(E.extract_negations(t or ""))
             phrases = E.parse_avoid(det) + [p for p in E.parse_avoid(av) if p not in E.parse_avoid(det)]
             try:
-                res = engine.search(refs_in, t or "", avoid=phrases, k=int(kk), mode=md, neg_lambda=float(lmb))
+                res = engine.search(refs_in, t or "", avoid=phrases, k=int(kk), mode=md, neg_lambda=float(lmb),
+                                    deep=bool(dp))
             except ValueError as e:
                 raise gr.Error(str(e))
             items = []
             for h in res.results:
                 cap = f"#{h.rank} · {h.score:.2f}"
                 if h.rerank_score is not None:
-                    cap += f" · VLM {h.rerank_score:+.1f}"
+                    cap += f" · {'RR' if res.deep else 'VLM'} {h.rerank_score:+.1f}"
                 items.append((_thumb(gal.get(h.image_id)), cap + f" · {_short(h.image_id)}"))
             cap_md = (f"**Imagined target (VLM caption):** _{res.caption}_" if res.caption else
                       "_Lite mode: no VLM caption._")
@@ -156,7 +160,8 @@ def build_ui(engine: "E.Engine", k_default: int = 12, n_browse: int = 48, seed: 
                 cap_md += f"  \n**Avoiding:** {', '.join(res.avoid)} (λ = {float(lmb):g})"
             first = refs_in[0]
             hist = list(hist) + [{"ref": first, "text": t or "", "avoid": res.avoid,
-                                  "top1": res.results[0].image_id if res.results else None, "mode": res.mode,
+                                  "top1": res.results[0].image_id if res.results else None,
+                                  "mode": res.mode + (" + deep" if res.deep else ""),
                                   "ms": res.timings["total"]}]
             hist_items, hist_md = render_history(hist)
             msg = f"Turn {len(hist)}: {len(res.results)} results in {res.timings['total']:,.0f} ms."
@@ -197,7 +202,7 @@ def build_ui(engine: "E.Engine", k_default: int = 12, n_browse: int = 48, seed: 
         ref1.clear(slot_cleared(0), refs_state, refs_state)
         ref2.upload(slot_cleared(1), refs_state, refs_state)
         ref2.clear(slot_cleared(1), refs_state, refs_state)
-        run_inputs = [ref1, ref2, refs_state, text, detected, det_src, avoid, mode, lam, k, history_state]
+        run_inputs = [ref1, ref2, refs_state, text, detected, det_src, avoid, mode, lam, k, deep, history_state]
         run_outputs = [results, results_state, caption, stats, history_state, history, history_md, status,
                        detected, det_src]
         search_btn.click(run, run_inputs, run_outputs)
@@ -227,6 +232,10 @@ def parse_args(argv=None):
     ap.add_argument("--k", type=int, default=12)
     ap.add_argument("--rerank-k", type=int, default=20)
     ap.add_argument("--rerank-weight", type=float, default=0.5)
+    ap.add_argument("--deep", action="store_true",
+                    help="also load Qwen3-VL-Reranker-2B for the Deep search toggle (about 4.5 GB more GPU memory)")
+    ap.add_argument("--deep-k", type=int, default=20)
+    ap.add_argument("--deep-weight", type=float, default=1.0)
     ap.add_argument("--device", default=None)
     ap.add_argument("--cache-dir", default=str(E.DEMO_CACHE))
     ap.add_argument("--share", action="store_true", help="public Gradio link (Colab)")
@@ -241,7 +250,8 @@ def main(argv=None):
     cfg = E.EngineConfig(mode="full" if a.full else "lite", gallery=a.gallery, gallery_limit=a.gallery_limit,
                          bge=bge, zero_shot=a.zero_shot, siglip=a.siglip, combiner=not a.no_combiner,
                          vlm_id=a.vlm, qwen3_emb=a.qwen3_emb, neg_lambda=a.neg_lambda, rerank_k=a.rerank_k,
-                         rerank_weight=a.rerank_weight, device=a.device, cache_dir=a.cache_dir)
+                         rerank_weight=a.rerank_weight, deep=a.deep, deep_k=a.deep_k,
+                         deep_weight=a.deep_weight, device=a.device, cache_dir=a.cache_dir)
     engine = E.build_engine(cfg)
     demo = build_ui(engine, k_default=a.k)
     demo.queue(default_concurrency_limit=1).launch(share=a.share, server_name=a.host, server_port=a.port)
