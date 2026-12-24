@@ -33,7 +33,7 @@ Source: [CS419-Project-Description.pdf](docs/CS419-Project-Description.pdf) (CS4
 HyDE's idea of generating the target and then searching with it carries over to CIR. Training-free zero-shot CIR methods such as CIReVL (Karthik et al., ICLR 2024) caption the reference image, ask an LLM to rewrite that caption with the modification text into a **description of the target image**, and retrieve with CLIP text-to-image. The generated caption plays the role of HyDE's hypothetical document. Check the parameter count of the captioner + LLM + CLIP against the 4B cap.
 
 ## Status
-- Codabench: https://www.codabench.org/competitions/18798/ . Public phase (CIRR val): best **0.7558** (Sub #10). Private phase (PinPoint): in progress.
+- Codabench: https://www.codabench.org/competitions/18798/ . Public phase (CIRR val): best **0.7558** (Sub #10). Private phase (PinPoint): best logged score **0.2258** (s03). Codabench closed on Dec 23.
 - Current state and next steps: [docs/HANDOFF.md](docs/HANDOFF.md). Every result: [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md).
 
 ## Repository layout
@@ -44,7 +44,7 @@ HyDE's idea of generating the target and then searching with it carries over to 
 | `configs/default.yaml` | Pipeline settings (models, fusion weights, split) |
 | `data/codabench/` | Codabench CSVs: `public-inputs/` (CIRR val), `private-inputs/` (PinPoint, image URLs), `train-data/` (CIRR train + gt). Downloaded zips sit here too (git-ignored) |
 | `tests/` | pytest suite |
-| `demo/` | Edit-to-Search bonus demo (`app.py`, `engine.py`) |
+| `demo/` | Simage bonus demo (`app.py`, `engine.py`) |
 | `notebooks/colab_run.ipynb` | End-to-end Colab run with data on Google Drive |
 | `report/` | LaTeX report (`main.tex`, `sections/`); build with `latexmk` |
 | `docs/` | Handoff, experiments, architecture, sources, AI-use log, research notes, reviews, course brief |
@@ -61,4 +61,16 @@ for m in qwen3-vl-emb-2b-ft bge-vl-large-ft bge-vl-base-ft; do
   python scripts/eval_retriever.py --model $m --split private; done
 python scripts/write_fused.py --split private --run private-sub10 --siglip-weights 0,0,3,5 \
   --extra qwen3-vl-emb-2b-ft bge-vl-large-ft bge-vl-base-ft --weights 1,1.5,1.5,1.5 --neg-lambda 0.5
+```
+
+## Reproduce the best PinPoint submission (s03, best private score)
+Same images and adapter as above; it needs only two of the retrievers, then a zero-shot re-ranker. 3.937B parameters with the vocabulary pruned (see EXPERIMENTS.md §22).
+```bash
+for m in qwen3-vl-emb-2b-ft bge-vl-base-ft; do
+  python scripts/eval_retriever.py --model $m --split private; done
+python scripts/write_fused.py --split private --run private-s03-stage1 --no-base \
+  --extra qwen3-vl-emb-2b-ft bge-vl-base-ft --weights 1,1
+python scripts/rerank_qwen3.py --run private-s03-stage1 --score --prune      # about 4 h on an L4; resumable
+python scripts/rerank_qwen3.py --run private-s03-stage1 --write --out-run private-s03-optB
+python scripts/prune_vocab_check.py                                          # pruned and full models give identical outputs
 ```

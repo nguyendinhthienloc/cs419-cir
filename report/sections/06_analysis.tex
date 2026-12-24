@@ -1,0 +1,31 @@
+\section{Analysis of Successes and Failures}
+\label{sec:analysis}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.70\textwidth]{examples}
+\caption{Hand-picked CIRR validation queries with the top three results of a zero-shot fusion of Qwen3-VL-Embedding and both BGE-VL models (53.26\% R@1), not of a submitted system. The annotated target has a green frame.}
+\label{fig:examples}
+\Description{Five rows of images. Each row shows a reference, the annotated target and the top three results for one query.}
+\end{figure*}
+
+Figure~\ref{fig:examples} shows one success and four typical problems. We chose the cases by hand from a zero-shot fusion whose rankings we could inspect locally, so they illustrate error types and do not estimate their frequency.
+
+\paragraph{Pose.} For ``Dog stands on two hind legs'' the first two results keep the breed and ignore the pose. Similarity to the reference wins over the requested change.
+
+\paragraph{Relative counts.} ``One more dog'' means two dogs, given a reference with one. The top results show three or more. The system appears to read ``more dogs'' and does not count in the reference. Counting is not worse in general: 616 queries that mention a number reach 57.95\% R@1 with this fusion, above its average of 53.26\%. The example fails on the \emph{relation} to the reference.
+
+\paragraph{Negation.} ``Not black and white'' leaves the target at rank 21, although the first result satisfies the wording. The 124 validation queries in which our submission parser finds a phrase to avoid are harder for P7 as well: 50.00\% R@1 against 60.73\% overall. The penalty of Equation~\ref{eq:avoid} raises this to 50.81\%, which is a single query, and mAP@10 from 62.63 to 63.46. We keep it because it costs no parameters and did no harm on FashionIQ (Table~\ref{tab:fiq}), but the evidence for it is thin. This example also exposed a parser error: the frozen parser extracts only ``black''. The app's parser corrects it.
+
+\paragraph{Several right answers.} For ``Place the brown dog on a leash'' the first result fits the request, but CIRR accepts only one target. R@1 on CIRR therefore understates useful results. PinPoint, with several positives per query, addresses this weakness.
+
+\subsection{Limitations}
+
+\begin{itemize}
+  \item \textbf{Tuning on the public test split.} See Section~\ref{sec:tuned}. The FashionIQ and private results are the better guide to generalization.
+  \item \textbf{Two scored private runs.} They differ in several components at once, so they do not isolate the effect of re-ranking on PinPoint.
+  \item \textbf{No breakdown on PinPoint.} The server returns one number. We cannot say how the system handles two-image queries, hard negatives or paraphrases.
+  \item \textbf{Possible overlap in pretraining.} The training data of Qwen3-VL-Embedding probably includes CIRR \emph{train}. We cannot verify whether any public model has seen validation images.
+  \item \textbf{Timing.} Query times are batch averages. A deployed service answering single queries would be slower per query.
+  \item \textbf{English only.} Prompts, parser and the pruned vocabulary assume English text.
+\end{itemize}

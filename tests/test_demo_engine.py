@@ -102,6 +102,33 @@ def test_extract_negations_caps_words_and_dedups():
     assert E.extract_negations("no big shiny golden metal buttons; no big shiny golden") == ["big shiny golden"]
 
 
+@pytest.mark.parametrize("text,want", [
+    ("this dress without sleeves", ["sleeves"]),
+    ("no chairs or tables present", ["chairs", "tables"]),
+    ("Bigger dog, the photo is not black and white", ["black and white"]),
+    ("Now only five TVs and they are not all the same", []),
+    ("monkey is not sleeping it is sitting on a branch", ["sleeping"]),
+    ("Church interior without people.", ["people"]),
+    ("same shirt but no logo and in blue or green", ["logo"]),
+    ("it doesn't have a hood, not red", ["hood", "red"]),
+    ("make it blue", []), ("", []), (None, []),
+])
+def test_parse_constraints(text, want):
+    assert E.parse_constraints(text) == want
+
+
+def test_feedback_moves_similar_images(gallery):
+    eng = make_engine(gallery, lam=0.0)
+    ids = lambda **kw: [h.image_id for h in eng.search(["yellow"], "x", avoid="", k=6, **kw).results]  # noqa: E731
+    base = ids()
+    eng.fb_beta = eng.fb_gamma = 5.0
+    assert ids(more=[], less=[]) == base                   # no marks: unchanged
+    assert ids(more=["blue"], less=["red"]).index("darkred") >= base.index("darkred")
+    assert ids(more=["blue"], less=["red"])[-1] in ("red", "darkred")
+    res = eng.search(["yellow"], "x", avoid="", k=6, more=["red", "red"], exclude=["red"])
+    assert res.results[0].image_id == "darkred" and res.more == ["red"] and "feedback" in res.timings
+
+
 def test_parse_avoid():
     assert E.parse_avoid("Red, logo ;  stripes\nred") == ["red", "logo", "stripes"]
     assert E.parse_avoid(["a", " ", "a"]) == ["a"]

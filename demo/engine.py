@@ -1,4 +1,4 @@
-"""Edit-to-Search retrieval engine (no Gradio): our CIRR pipeline packaged for interactive use.
+"""Simage retrieval engine (no Gradio): our CIRR pipeline packaged for interactive use.
 
     eng = build_engine(EngineConfig(mode="lite", gallery="cirr-val"))
     res = eng.search([pil_image_or_gallery_id, ...], "same dress but red", avoid=None, k=12)
@@ -62,6 +62,10 @@ BLOCK_WEIGHTS = {
 SIGLIP_WEIGHTS = (1.0, 0.0, 3.0, 5.0)              # tw, iw, inw, cw with the trained Combiner (section 13)
 SIGLIP_WEIGHTS_NO_COMBINER = (1.0, 0.3, 3.0, 0.0)  # configs/default.yaml image_weight; instr 3 as above (untuned)
 
+# relevance feedback weights chosen by scripts/eval_feedback.py on the dev half of CIRR val, for a scorer whose term
+# weights sum to 2 (Engine rescales them): beta for "more", gamma for "less" when both / only "less" marks are given
+FB_BETA, FB_GAMMA, FB_GAMMA_ONLY = 1.0, 1.5, 0.5
+
 
 # ----------------------------------------------------------------------------- negation parsing
 
@@ -81,7 +85,10 @@ MAX_NEG_WORDS = 3
 def extract_negations(text: str) -> list[str]:
     """Must-avoid phrases from an edit: "without sleeves" -> "sleeves", "no logo and in blue" -> "logo",
     "doesn't have a hood" -> "hood", "not red" -> "red". At most 3 words each, stopping at punctuation or a
-    function word; leading articles/verbs are dropped; duplicates removed (order kept)."""
+    function word; leading articles/verbs are dropped; duplicates removed (order kept).
+
+    FROZEN: Codabench submissions (Sub #8-#10, s01, s02) and EXPERIMENTS section 19 were made with these exact rules.
+    The app uses parse_constraints below."""
     out: list[str] = []
     text = text or ""
     for m in _NEG_RE.finditer(text):  # each trigger separately: "no grass and not red" -> grass, red
@@ -99,6 +106,40 @@ def extract_negations(text: str) -> list[str]:
         phrase = " ".join(kept).strip(" '\"").lower()
         if phrase and phrase.split()[0] not in _SKIP_PHRASES and phrase not in out:
             out.append(phrase)
+    return out
+
+
+_NEG_V2 = re.compile(r"(?:\b(?:without|no|not|never|nor|minus|except)\b|n't\b)\s+([^.,;:!?()]+)", re.IGNORECASE)
+_TAIL = {"present", "visible", "showing", "shown", "appearing", "around", "anywhere", "anymore", "sight", "please", "at"}
+_PRONOUNS = {"it", "it's", "its", "he", "she", "they", "this", "these", "those", "there", "just", "only"}
+_QUANTIFIERS = {"all", "every", "everything", "both", "too", "very", "really", "quite", "exactly", "necessarily"}
+_PAIRS = re.compile(r"\b(black) and (white)\b|\b(salt) and (pepper)\b", re.IGNORECASE)
+
+
+def parse_constraints(text: str) -> list[str]:
+    """Must-avoid phrases for the app. Like extract_negations, plus: alternatives are kept ("no chairs or tables" ->
+    chairs, tables), fixed pairs stay whole ("not black and white"), trailing filler is dropped ("no people present"),
+    and quantifier negation ("not all the same") is not read as a constraint."""
+    out: list[str] = []
+    text = _PAIRS.sub(lambda m: "_and_".join(g for g in m.groups() if g), text or "")
+    for m in _NEG_V2.finditer(text):
+        for n, part in enumerate(re.split(r"\s+(?:or|nor)\s+", m.group(1), flags=re.IGNORECASE)):
+            words = part.split()
+            while words and words[0].lower() in _LEAD:
+                words = words[1:]
+            if not words or words[0].lower() in _SKIP_PHRASES | _QUANTIFIERS:
+                break
+            kept, ended = [], False
+            for w in words:
+                if w.lower() in _STOP | _PRONOUNS | _TAIL or len(kept) >= MAX_NEG_WORDS:
+                    ended = True
+                    break
+                kept.append(w)
+            phrase = " ".join(kept).strip(" '\"").lower().replace("_and_", " and ")
+            if phrase and phrase not in out:
+                out.append(phrase)
+            if ended:  # "no logo and in blue or green": the alternatives after a clause break are not negated
+                break
     return out
 
 
@@ -420,6 +461,8 @@ class SearchResult:
     avoid: list[str] = field(default_factory=list)
     mode: str = "lite"
     deep: bool = False
+    more: list[str] = field(default_factory=list)   # relevance feedback used for this ranking
+    less: list[str] = field(default_factory=list)
 
     def __iter__(self):                # `results, timings = engine.search(...)`
         return iter((self.results, self.timings))
@@ -464,7 +507,8 @@ class Engine:
 
     def __init__(self, gallery: Gallery, terms: list, vlm: VLMStage | None = None, neg_lambda: float = 0.5,
                  rerank_k: int = 20, rerank_weight: float = 0.5, cuda: bool = False, info: dict | None = None,
-                 deep: Qwen3RerankStage | None = None, deep_k: int = 20, deep_weight: float = 1.0):
+                 deep: Qwen3RerankStage | None = None, deep_k: int = 20, deep_weight: float = 1.0,
+                 fb_beta: float = FB_BETA, fb_gamma: float = FB_GAMMA):
         if not terms:
             raise ValueError("the engine needs at least one score term")
         for t in terms:
@@ -475,6 +519,7 @@ class Engine:
         self.cuda = cuda
         self.info = info or {}
         self.deep, self.deep_k, self.deep_weight = deep, int(deep_k), float(deep_weight)
+        self.fb_beta, self.fb_gamma = float(fb_beta), float(fb_gamma)
 
     @property
     def modes(self) -> list[str]:
@@ -487,6 +532,16 @@ class Engine:
             if isinstance(t, SigLIPTerm):
                 return t
         return self.terms[0]
+
+    def affinity(self, image_id: str) -> np.ndarray:
+        """Fused similarity of one gallery image to every other (z-scored; no model runs, only cached embeddings)."""
+        j = self.gallery.pos[image_id]
+        out = np.zeros(len(self.gallery), np.float32)
+        for t in self.terms:
+            s = t.G @ t.G[j]
+            s[j] = (s.sum() - s[j]) / max(len(s) - 1, 1)  # the image itself must not dominate the statistics
+            out += zscore(s)
+        return zscore(out)
 
     def _resolve_refs(self, ref_images: Sequence) -> tuple[list, list[str]]:
         imgs, ids = [], []
@@ -504,7 +559,7 @@ class Engine:
 
     def search(self, ref_images: Sequence, text: str, avoid: str | Sequence[str] | None = None, k: int = 12,
                mode: str = "lite", neg_lambda: float | None = None, exclude: Iterable[str] = (),
-               deep: bool = False) -> SearchResult:
+               deep: bool = False, more: Sequence[str] = (), less: Sequence[str] = ()) -> SearchResult:
         """Top-k gallery images for reference image(s) + an edit.
 
         ref_images: 1-2 items, each a PIL image or a gallery id (gallery ids are excluded from the results).
@@ -512,6 +567,8 @@ class Engine:
             ("without X", "no X", "not X"); "" or [] = no negation.
         mode: "lite" (no VLM) or "full" (HyDE caption + VLM re-rank of the top `rerank_k`).
         exclude: further gallery ids never to return (e.g. earlier references in a session).
+        more, less: gallery ids the user marked "more like this" / "less like this" (Rocchio feedback in score space:
+            + fb_beta * mean affinity to `more` - fb_gamma * mean affinity to `less`; scripts/eval_feedback.py).
         deep: re-score the stage-1 top `deep_k` with Qwen3-VL-Reranker (needs the engine built with deep=...).
         """
         if mode not in ("lite", "full"):
@@ -526,7 +583,7 @@ class Engine:
             raise ValueError("give at least one reference image")
         if not text:
             text = "same"  # pure 'more like this'
-        phrases = extract_negations(text) if avoid is None else parse_avoid(avoid)
+        phrases = parse_constraints(text) if avoid is None else parse_avoid(avoid)
         lam = self.neg_lambda if neg_lambda is None else float(neg_lambda)
         clock = _Clock(self.cuda)
         t_all = time.perf_counter()
@@ -556,6 +613,15 @@ class Engine:
                 for p in range(C.shape[1]):
                     S -= lam * zscore(C[:, p])
                 avoid_sim = C.max(1)
+        more, less = list(dict.fromkeys(more)), list(dict.fromkeys(less))
+        if more or less:
+            with clock.stage("feedback"):
+                scale = sum(t.weight for t in self.terms) / 2.0
+                gamma = self.fb_gamma if more else min(self.fb_gamma, FB_GAMMA_ONLY)
+                if more:
+                    S += scale * self.fb_beta * np.mean([self.affinity(i) for i in more], axis=0)
+                if less:
+                    S -= scale * gamma * np.mean([self.affinity(i) for i in less], axis=0)
         with clock.stage("rank"):
             for i in list(ref_ids) + list(exclude):
                 j = self.gallery.pos.get(i)
@@ -592,7 +658,7 @@ class Engine:
         peak = dict(clock.mem)
         if peak:
             peak["max"] = max(peak.values())
-        return SearchResult(hits, timings, peak, caption, phrases, mode, bool(deep))
+        return SearchResult(hits, timings, peak, caption, phrases, mode, bool(deep), more, less)
 
 
 # ----------------------------------------------------------------------------- real-model factory
@@ -743,5 +809,6 @@ def build_engine(cfg: EngineConfig, log: Callable[[str], None] = _log) -> Engine
 
 
 __all__ = ["Engine", "EngineConfig", "SearchResult", "Hit", "Gallery", "BGETerm", "Qwen3EmbTerm", "SigLIPTerm",
-           "VLMStage", "Qwen3RerankStage", "build_engine", "open_gallery", "gallery_embeddings", "extract_negations", "parse_avoid",
+           "VLMStage", "Qwen3RerankStage", "build_engine", "open_gallery", "gallery_embeddings", "extract_negations",
+           "parse_constraints", "parse_avoid",
            "zscore"]

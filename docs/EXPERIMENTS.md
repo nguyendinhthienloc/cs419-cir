@@ -424,3 +424,35 @@ Public-phase scores do not carry over: the private phase scores PinPoint (7,635 
 - CIRR sanity check (first 100 val queries, top 20 of this stage 1): stage 1 R@1 48.0 / R@10 92.0 / mAP@10 63.99; w=1.0 49.0 / 90.0 / 63.71; reranker alone 44.0 / 89.0 / 58.00. Neutral in-domain (our stage 1 is fine-tuned on CIRR, the reranker is zero-shot), as expected; the case for s03 rests on PinPoint evidence.
 - CIRR val, stage 1 alone (all 4,181 queries): R@1 58.12, R@10 93.16, mAP@10 70.25 (Sub #10: 60.92 / 93.35 / 72.16).
 - Cost: PinPoint re-rank of 152,700 pairs in 4 h 08 min on an L4 (~101 ms/pair, peak 5.6 GiB allocated), 8 CPU threads preparing inputs.
+
+## 23. Relevance feedback for Simage (named Edit-to-Search until 2026-12-24), simulated users (2026-12-22, local CPU from cached embeddings)
+
+`scripts/eval_feedback.py` (protocol in its docstring). Each page shows K=10 unseen images; if the target is missing, the simulated user marks the shown image most like the target as "more" and/or the least like it as "less". Score change: S + beta·mean F(more) − gamma·mean F(less) (Rocchio in score space, 0 extra parameters). The user's judge is SigLIP-base, not part of the scorer. CIRR val split by reference image: 2,112 queries choose beta and gamma, 2,069 are reported. CI = 95% paired bootstrap over reference images. Zero-shot scorers, not a submitted system.
+
+Success within pages 1 / 2 / 3 / 4 (%):
+
+| Scorer | Feedback | beta, gamma | p1 | p2 | p3 | p4 | gain p4 (95% CI) |
+|---|---|---|---|---|---|---|---|
+| BGE-VL-large + base (0.58B) | next page | | 83.52 | 91.06 | 93.52 | 95.07 | |
+| | less | 0, 0.5 | 83.52 | 91.78 | 94.59 | 95.94 | [0.48, 1.32] |
+| | more | 1, 0 | 83.52 | 92.17 | 94.88 | 96.62 | [0.90, 2.25] |
+| | **more + less** | 1, 1.5 | 83.52 | **92.99** | **96.09** | **97.97** | [2.18, 3.64] |
+| | more + less, 25% random marks | | 83.52 | 92.07 | 95.20 | 97.09 | |
+| | more + less, 50% random marks | | 83.52 | 90.83 | 94.18 | 96.08 | |
+| | more + less, 100% random marks | | 83.52 | 88.82 | 92.00 | 93.92 | |
+| + Qwen3-VL-Emb-2B (zero-shot) | next page | | 89.22 | 94.59 | 96.38 | 97.34 | |
+| | less | 0, 1 | 89.22 | 95.26 | 97.00 | 98.16 | [0.38, 1.28] |
+| | more | 1, 0 | 89.22 | 95.60 | 97.34 | 98.21 | [0.39, 1.41] |
+| | **more + less** | 1.5, 1.5 | 89.22 | **96.09** | **97.92** | **98.79** | [0.91, 2.03] |
+
+Caveats: the simulated user knows the target and always marks; CIRR val is the public test set.
+
+**Zero-shot trio** (Qwen3-Emb + BGE-VL-large + base, equal weights; used for the error analysis and `report/figures/examples`): all queries R@1 53.26 / R@10 89.72; 616 queries that mention a number 57.95 / 91.88; 124 negation queries (submission parser) 44.35 / 84.68.
+
+**Demo timing** (lite app: BGE-VL-large + base + SigLIP-base, all zero-shot, 0.780B; 2,297 images): 190–390 ms per search in the browser on the RTX 5060 Laptop, about 1.95 s on CPU. Browser test `scripts/demo_browser.py`: 20/20.
+
+**Parser.** The app now uses `parse_constraints` (coordination, "black and white" kept whole). `extract_negations` stays frozen, because the submissions depend on it.
+
+**Timing correction.** §12's 2.24 s/query re-rank counts only the ~15 new pairs per query (the rest were cached). A full top 20 costs 20 × 178 ms = 3.56 s, so P5 takes about 3.9 s/query with stage 1, and Sub #10 (about 172 ms/query) is about 23× faster, not the 15× or 17× stated earlier.
+
+**Error of R@1.** Binomial standard error at 60.92% on 4,181 queries: 0.75 points.

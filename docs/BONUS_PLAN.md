@@ -4,6 +4,8 @@ Brief (slide 9): a prototype/MVP that turns the model into a product, an improve
 
 ## Chosen direction: "Edit-to-Search" shopping assistant (web demo)
 
+(The app was renamed **Simage** on 2026-12-24.)
+
 A product-style MVP built on our final retrieval pipeline. It covers all three bonus axes.
 
 1. **Product MVP (Gradio web app).** Upload or pick an image, type an edit ("same lamp but in brass", "this dress without sleeves"), and get the top-K results in about a second.

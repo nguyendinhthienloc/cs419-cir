@@ -1,4 +1,4 @@
-# Edit-to-Search demo (bonus)
+# Simage demo (bonus)
 
 A Gradio shopping assistant on top of our CIRR pipeline. Pick or upload a reference image, type the change you
 want ("same lamp but in brass", "this dress without sleeves"), and get the top-K matches with their scores.
@@ -21,6 +21,10 @@ Features:
 - **Multi-turn.** Clicking a result makes it Reference 1. The history panel lists every turn (reference, edit,
   avoid, top-1, mode, ms), and clicking a history thumbnail goes back to that turn. Gallery images used as
   references are never returned.
+- **Feedback.** "More like this" and "less like this" on a result re-score the unseen images from stored embeddings
+  (no model runs). Simulated-user results: EXPERIMENTS.md §23.
+- **Always avoid.** Constraints entered here stay active for the whole session.
+- **Constraint parser.** The app uses `parse_constraints`; `extract_negations` is frozen because the submissions use it.
 - **Galleries.** `--gallery cirr-val` loads the 2,297 CIRR val images from the HF parquet store
   (`$CIR_ROOT/data/hf/cirr_imgs`). It reuses the pipeline's cached gallery embeddings
   (`$CIR_ROOT/cache/<model>/index_public.npz`) when they exist. `--gallery folder:PATH` takes any image folder,
@@ -86,21 +90,28 @@ R@1/R@5/mAP@10 against the fraction re-ranked and the estimated ms/query. It als
 re-ranks the same fraction, as a baseline. It runs entirely from cached files: the stage-1 lists and the
 re-rank scores.
 
-## Video script (2–3 min)
+## Video
 
-| # | time | shot | what to say / show |
-|---|---|---|---|
-| 1 | 0:00–0:15 | Title card, then the app in full mode on CIRR val | "Edit-to-Search: our composed image retrieval model as a shopping assistant. You show it something and tell it what to change." |
-| 2 | 0:15–0:45 | Pick a gallery image (a dog on grass). Type "same dog but lying on a sofa". Search | Point at the **imagined target caption** (the HyDE step: how the system read the request), the top-12 grid with scores, and the latency table (caption, encode, re-rank, total, peak GiB). |
-| 3 | 0:45–1:10 | Click result #3, then type "now with two dogs". Search, and do one more turn | Multi-turn refinement: each click becomes the new reference. Show the history panel and go back to turn 1 by clicking its thumbnail. |
-| 4 | 1:10–1:35 | Type "this lamp without the shade" (or "a red car, not a sports car"). The detected constraint box fills in. Move λ from 0 to 1 and search again | The negation mechanism: results with the avoided attribute drop. Explain score −= λ·z(cos(text, image)). |
-| 5 | 1:35–1:55 | Upload two images (a striped shirt and a plain dress) with "the pattern of image 1 on the shape of image 2" | Multi-image input. Both references go to the VLM, labelled Image 1 and Image 2. |
-| 6 | 1:55–2:20 | Restart with `--gallery folder:/content/extra/fiq` (FashionIQ) and do one fashion query, e.g. "same dress, shorter and in blue" | A shop-like domain, same code. Any image folder works. |
-| 7 | 2:20–2:45 | Switch to lite mode (or show the local 8 GB run). Then show `outputs/cascade/cascade.png` | Lite mode answers in about 0.1 s on a laptop GPU. The cascade plot shows R@1 against ms/query when only uncertain queries are re-ranked: most of the re-rank gain at a fraction of its cost. |
-| 8 | 2:45–3:00 | Closing card: params (3.894B ≤ 4B), Codabench public 0.7558 (Sub #10) and the PinPoint score | Takeaways and what comes next. |
+`demo/video/simage.mp4` (2 min 17 s, ElevenLabs narration, subtitles in the `.srt`) and
+`simage_silent.mp4` (captions only). `scripts/film_demo.py` films the running app and edits the result:
 
-Record at 1080p with the browser zoomed to 90 %, and pre-warm each mode with one search so the first-call
-model warm-up (about 1 s) is not in the shot.
+```powershell
+.venv\Scripts\python.exe demo\app.py --lite --gallery cirr-val --zero-shot --siglip google/siglip-base-patch16-224   # keep running
+python scripts/film_demo.py --narrate elevenlabs --record --edit   # asks for the API key (hidden, never saved); finished lines are cached in outputs/voice
+python scripts/film_demo.py --help                   # Windows voice, captions only, other voices
+```
+
+## Browser test
+
+`python scripts/demo_browser.py` clicks through the running app (20 checks).
+
+## Hosting
+
+The app can be hosted: state is kept per user, and it runs without a GPU (about 2 s per search in the 0.78B lite
+setup). It answers one search at a time (`default_concurrency_limit=1`). `--share` gives a public link for 72 h while
+your computer runs. A permanent host needs the gallery images and cached embeddings next to the code. **Do not publish
+the CIRR images:** they are web photos without a clear licence to redistribute. Use your own photos or an openly
+licensed set with `--gallery folder:PATH`.
 
 ## Known limits
 

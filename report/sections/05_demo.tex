@@ -1,0 +1,58 @@
+\section{Simage: An Interactive Prototype}
+\label{sec:demo}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.80\textwidth]{demo}
+\caption{Simage after one query. The app has read ``no people'' as a constraint and shows it in an editable box. A click on a result can refine from it, ask for more like it, or ask for less like it.}
+\label{fig:demo}
+\Description{Screenshot of the web application with a reference photo of a dog, a text box, a constraint box and a grid of result images.}
+\end{figure*}
+
+A ranked list is rarely the end of a visual search. A shopper sees the results, reacts to them and asks again. Benchmarks for CIR score one query at a time and leave this out. Simage (Figure~\ref{fig:demo}) turns the retrieval engine into a tool for such a session, with catalogue search as the use case we have in mind.
+
+\subsection{What the user can do}
+
+\begin{description}
+  \item[Search] with one or two pictures and a sentence.
+  \item[Refine:] a click makes a result the new reference for the next change.
+  \item[React:] ``more like this'' and ``less like this'' apply Equation~\ref{eq:feedback} and return images not yet seen.
+  \item[Constrain:] phrases such as ``no people'' are parsed, shown and editable. They stay active for the whole session, so they need not be repeated.
+  \item[Go back] to any earlier step from the history.
+\end{description}
+
+The app parses constraints with a newer routine than our submissions. It handles coordination (``no hats or scarves'') and keeps ``black and white'' whole. The submissions used an earlier parser, which we froze to keep them reproducible.
+
+The version in our demonstration video uses zero-shot BGE-VL-large and -base and a small SigLIP model, 0.780B parameters in total, over the 2,297 CIRR images. It is not the submitted system. On a laptop with an RTX 5060 (8~GB), searches in the browser took about 190 to 390~ms, and about 2~s without a GPU. The code also has a mode that adds Qwen3-VL-Embedding and the re-ranker.
+
+\subsection{RQ4: Does feedback find the target sooner?}
+
+\paragraph{Protocol.} We simulate a searcher who has one target in mind, as in earlier work on interactive retrieval~\cite{guo2018dialog}. Each page shows ten unseen images. If the target is not among them, the simulated user marks the shown image most similar to the target as ``more'', the least similar as ``less'', or both. The user judges similarity with SigLIP-base, which is \emph{not} part of the scorer here, so user and system do not share an embedding space. The baseline is a user who only turns the page. We split CIRR validation by reference image, choose $\beta$ and $\gamma$ on 2,112 queries and report on the other 2,069. Confidence intervals come from a paired bootstrap over reference images. The scorer is zero-shot BGE-VL-large and -base.
+
+\begin{table}[t]
+\caption{Share of targets found (\%) within a number of pages, simulated users, 2,069 held-out queries. The last block adds zero-shot Qwen3-VL-Embedding to the scorer.}
+\label{tab:feedback}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Feedback per page & 1 & 2 & 3 & 4 \\
+\midrule
+None (next page) & 83.52 & 91.06 & 93.52 & 95.07 \\
+One ``less'' & 83.52 & 91.78 & 94.59 & 95.94 \\
+One ``more'' & 83.52 & 92.17 & 94.88 & 96.62 \\
+One of each & 83.52 & \textbf{92.99} & \textbf{96.09} & \textbf{97.97} \\
+\quad 25\% of marks random & 83.52 & 92.07 & 95.20 & 97.09 \\
+\quad 50\% of marks random & 83.52 & 90.83 & 94.18 & 96.08 \\
+\quad all marks random & 83.52 & 88.82 & 92.00 & 93.92 \\
+\midrule
+None, with Qwen3-VL-Emb. & 89.22 & 94.59 & 96.38 & 97.34 \\
+One of each, with Qwen3-VL-Emb. & 89.22 & \textbf{96.09} & \textbf{97.92} & \textbf{98.79} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Results.} One mark of each kind raises the share found within four pages from 95.07\% to 97.97\% (Table~\ref{tab:feedback}). The gain is 2.9 points (95\% interval 2.18 to 3.64), and it removes more than half of the remaining failures. Each kind of mark helps alone, and ``more'' helps more than ``less''. By page four, feedback on the 0.58B scorer (97.97\%) slightly exceeds plain paging with a scorer that has the 2.1B embedder as well (97.34\%). The larger model keeps a clear lead on the first page, where no feedback exists yet. The two are complementary, and using both gives 98.79\%.
+
+Careless marks reduce the benefit. With half of the marks placed at random, results on page two fall slightly below the baseline and recover by page four. Fully random marks do harm. This matters for the interface: feedback should stay optional and reversible, which is why the history lets the user undo a step.
+
+\paragraph{Limits.} The simulated user knows the target and always marks something. Real people have vaguer goals and may stop early. The result shows that the mechanism uses good feedback well; it does not show that people will give good feedback. A user study is the necessary next step.

@@ -1,18 +1,22 @@
 \section{Introduction}
 
-Composed Image Retrieval (CIR) retrieves target images from a gallery given one or more reference images paired with a textual modification instruction (e.g., ``same dress, but in red with black stripes''). Unlike standard text-to-image or image-to-image search, CIR requires jointly grounding what must be \emph{preserved} from the visual reference and what must be \emph{changed} according to the text.
+A shopper who has found almost the right lamp can point at it more easily than describe it, but no picture shows the lamp they want in brass. Composed image retrieval (CIR) accepts both signals: one or more reference images and a text that states the change~\cite{vo2019tirg,song2025survey}. The system must decide what to keep from the picture and what to replace according to the text.
 
-In the CS419 Composed Image Retrieval challenge hosted on Codabench~\cite{xu2022codabench}, systems are evaluated on two benchmarks: a public test phase based on the CIRR validation split~\cite{liu2021cirr} (4,181 queries over 2,297 images) and a private test phase based on PinPoint~\cite{mahadev2026pinpoint} (109,601 images, 7,635 queries with multi-image references and explicit negatives). The competition imposes strict constraints:
-\begin{enumerate}[leftmargin=*,nosep]
-  \item Only publicly available, open-weight models may be used; proprietary APIs are prohibited.
-  \item The combined parameter count of all neural models in the final pipeline must not exceed \textbf{4 billion (4B)}.
-  \item Inference must be fully autonomous (no human in the loop).
-  \item Training or hyperparameter tuning on PinPoint is strictly forbidden; all external training datasets must be publicly licensed and explicitly declared.
-\end{enumerate}
+We address CIR in the CS419 challenge on Codabench~\cite{xu2022codabench}. Its public phase uses the validation split of CIRR~\cite{liu2021cirr} (4,181 queries, 2,297 images). Its private phase uses PinPoint~\cite{mahadev2026pinpoint} (7,635 queries, 109,600 images), where 1,006 queries have two reference images. Three rules shape the design. All models must have public weights. The parameters of all neural models in the pipeline may not exceed 4 billion. PinPoint may not be used for training or tuning.
 
-Our engineering progression demonstrates how to systematically close the gap from a zero-shot baseline (0.5417 overall score) to a competitive top-2 system (0.7435 and climbing) while respecting the 4B cap and preserving out-of-domain generalization for PinPoint. Our key contributions are:
-\begin{itemize}[leftmargin=*,nosep]
-  \item \textbf{Controlled ablation from training-free to fine-tuned ensembles:} We quantify the exact gain of each architectural step---HyDE-style target captioning, a lightweight Combiner head, end-to-end BGE-VL fine-tuning, VLM re-ranking, and query-side LoRA on Qwen3-VL-Embedding-2B.
-  \item \textbf{Frozen-gallery query-side LoRA:} By adapting only the query-side LLM projections of Qwen3-VL-Embedding-2B~\cite{li2026qwen3vlembedding} via LoRA~\cite{hu2021lora} against a precomputed base-model gallery bank, we avoid re-indexing the 110K-image private corpus and keep training memory under 8.5~GiB.
-  \item \textbf{Efficiency and interactive extensions (Bonus):} We introduce an uncertainty-gated re-ranking cascade that matches full top-20 VLM re-ranking at 50\% of the compute cost, alongside an interactive Gradio \emph{Edit-to-Search} demo supporting multi-turn refinement, multi-image queries, and negation.
+Under such a cap, every model displaces another. A 2B vision-language model (VLM) can write captions, embed queries, or re-rank candidates, but two unmodified 2B models already exceed the budget. We therefore ask:
+\begin{description}
+  \item[RQ1] Which components earn their parameters on CIRR?
+  \item[RQ2] Does a system assembled on CIRR carry over to product images and to PinPoint?
+  \item[RQ3] How much re-ranking is needed if only uncertain queries are re-ranked?
+  \item[RQ4] In interactive use, can cheap feedback replace a larger model?
+\end{description}
+
+\noindent Our contributions are:
+\begin{itemize}
+  \item A step-by-step account of nine scored public submissions, from 0.5417 to 0.7558, that separates the gain of captioning, a trained fusion head, retriever fine-tuning, re-ranking and a stronger embedder (Section~\ref{sec:progression}).
+  \item Query-side adaptation of Qwen3-VL-Embedding-2B~\cite{li2026qwen3vlembedding} against a frozen gallery, so that fine-tuning does not require re-indexing (Section~\ref{sec:retrievers}).
+  \item Vocabulary pruning that lets an embedder and a re-ranker of 2B each fit in 3.937B parameters with identical outputs on our checks (Section~\ref{sec:pruning}).
+  \item An uncertainty-gated cascade for the re-ranker (Section~\ref{sec:cascade}).
+  \item \emph{Simage}, a working prototype with relevance feedback, persistent constraints and two-image queries, together with a simulated-user evaluation of the feedback (Section~\ref{sec:demo}).
 \end{itemize}

@@ -1,50 +1,94 @@
-\section{Methodology}
+\section{Method}
 
-\subsection{Parameter Budget Accounting}
-Every neural model in our pipeline uses open weights (Apache-2.0 or MIT) and is counted directly from Hugging Face \texttt{safetensors} metadata via \texttt{cir/params.py}. Table~\ref{tab:params} compares our two primary pipeline configurations, both strictly below the 4.000B cap.
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize, >={Stealth[length=2mm]}, node distance=3mm and 4mm,
+  box/.style={draw=black!55, rounded corners=2pt, align=center, inner sep=4pt, minimum height=8.5mm},
+  model/.style={box, text width=37mm}, hot/.style={box, draw=orange!80!black, fill=orange!8}]
+  \node[box, text width=20mm] (q) {Reference image(s)\\+ change text};
+  \node[model, right=of q, yshift=17mm] (m1) {Qwen3-VL-Embedding-2B\\(LoRA on queries only)};
+  \node[model, below=of m1] (m2) {BGE-VL-large, fine-tuned};
+  \node[model, below=of m2] (m3) {BGE-VL-base, fine-tuned};
+  \node[model, below=of m3] (m4) {SigLIP2 + Combiner};
+  \node[box, right=8mm of m2, yshift=-5.5mm, text width=25mm] (f) {Per-query z-score,\\weighted sum};
+  \node[hot, right=of f, text width=24mm] (n) {Must-avoid penalty\\(public system)};
+  \node[hot, right=of n, text width=24mm] (r) {Re-rank top 20\\(private system s03)};
+  \node[box, below=9mm of f, text width=25mm] (g) {Gallery index\\(computed once)};
+  \foreach \m in {m1,m2,m3,m4} {\draw[->] (q.east) -- (\m.west); \draw[->] (\m.east) -- (f.west);}
+  \draw[->] (f) -- (n); \draw[->] (n) -- (r); \draw[->] (g) -- (f);
+  \draw[->] (r.east) -- ++(4mm,0) node[right] {Top 50};
+\end{tikzpicture}
+\caption{The retrieval pipeline. No submission uses every box: the public system P10 uses all four retrievers and the must-avoid penalty; the private system s03 uses Qwen3-VL-Embedding, BGE-VL-base and the re-ranker (Table~\ref{tab:params}).}
+\label{fig:system}
+\Description{Block diagram. A reference image and change text go to four retrievers, whose scores are normalized and summed, then optionally penalized for avoided phrases and re-ranked.}
+\end{figure*}
+
+Figure~\ref{fig:system} shows the pipeline. Every retriever $m$ maps the composed query $q$ and each gallery image $g$ to vectors and scores them by cosine similarity $s_m(q,g)$. Gallery vectors are computed once, offline.
+
+\subsection{Retrievers}
+\label{sec:retrievers}
+
+\paragraph{Caption branch (training-free).} Qwen2-VL-2B-Instruct~\cite{wang2024qwen2vl} sees the reference and the change text and writes a caption of at most 30 words for the image that should be found. SigLIP2-SO400M~\cite{tschannen2025siglip2} embeds the caption, the raw text and the reference; the score is their weighted sum.
+
+\paragraph{Combiner.} A residual network with 34.6M parameters maps the SigLIP2 embeddings of reference and text to a query vector~\cite{baldrati2023clip4cir}. SigLIP2 stays frozen. We train with InfoNCE~\cite{oord2018cpc} against the full CIRR training gallery of 16,939 images, which takes 130~s for 30 epochs once features are cached.
+
+\paragraph{BGE-VL} We fine-tune the text tower and the last four vision blocks of BGE-VL-base and BGE-VL-large~\cite{zhou2025megapairs} (92M and 175M trainable parameters). The large model uses CIRR only. The base model used in the later systems samples CIRR and FashionIQ at 0.7 and 0.3, to cover products.
+
+\paragraph{Query-side LoRA} To Qwen3-VL-Embedding-2B we attach LoRA adapters~\cite{hu2021lora} (rank 16, $\alpha=32$, 17.4M parameters) to the language layers and train them with InfoNCE at a fixed temperature of 0.03. Targets are embeddings of the \emph{unmodified} model, computed once. At search time the adapter is active for queries and off for the gallery, so an index built with the public weights stays valid. Training peaks at 8.43~GiB.
+
+\subsection{Fusion and the must-avoid penalty}
+
+Scores of different models are not comparable, so we standardize each model's scores over the gallery for each query~\cite{montague2001zscore} and add them~\cite{fox1994combsum}:
+\begin{equation}
+  S(q,g)=\sum_{m} w_m\, z_q\!\left(s_m(q,g)\right), \qquad z_q(x)=\frac{x-\mu_q}{\sigma_q}.
+  \label{eq:fusion}
+\end{equation}
+Reference images are removed from the ranking. If the text contains a phrase $p$ to avoid (found by patterns such as ``no $p$'' or ``without $p$''), we subtract a penalty that uses the SigLIP2 text tower already in the pipeline:
+\begin{equation}
+  S'(q,g)=S(q,g)-\lambda\sum_{p} z_q\!\left(\cos(t(p),g)\right), \quad \lambda=0.5 .
+  \label{eq:avoid}
+\end{equation}
+
+\subsection{Re-ranking and vocabulary pruning}
+\label{sec:pruning}
+
+A pointwise re-ranker reads the query and one candidate and returns the difference between its ``yes'' and ``no'' logits. The result is standardized and added to the first-stage score. Early systems reuse Qwen2-VL-2B for this. The last private system uses Qwen3-VL-Reranker-2B~\cite{li2026qwen3vlembedding} without fine-tuning, with the prompt of its model card.
+
+Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B together exceed the cap: with BGE-VL-base the total is 4.422B. Both carry a token table of 151,936 rows, of which our English prompts touch few. We keep about 33.5K rows: ids 0--31,999, all special tokens and every id that our prompts produce. This removes about 0.24B parameters from each model and brings the total to 3.937B. On 24 PinPoint queries, eight of them with two images, the pruned and full models gave identical outputs (maximum absolute difference 0.0). The check uses inputs only, no relevance labels. The pruned pipeline would need the missing rows back to serve text outside this vocabulary.
 
 \begin{table}[t]
-\centering
-\caption{Exact parameter counts of our two main $\le 4$B pipelines. All models use open weights.}
+\caption{Parameters of the submitted systems, in billions. P5, P10: public phase; s03: private phase. Totals are computed before rounding.}
 \label{tab:params}
-\footnotesize
-\setlength{\tabcolsep}{4pt}
-\resizebox{\columnwidth}{!}{%
-\begin{tabular}{@{}lrr@{}}
+\small
+\begin{tabular}{@{}lrrr@{}}
 \toprule
-\textbf{Component} & \textbf{VLM Stack} & \textbf{No-VLM Stack} \\
+Component & P5 & P10 (= s01) & s03 \\
 \midrule
-Qwen2-VL-2B-Instruct~\cite{wang2024qwen2vl} & 2.209B & --- \\
-Qwen3-VL-Embedding-2B~\cite{li2026qwen3vlembedding} & --- & 2.128B \\
-\quad + Query-side LoRA ($r{=}16$)~\cite{hu2021lora} & --- & 0.017B \\
-SigLIP2-SO400M/14@384~\cite{tschannen2025siglip2} & 1.136B & 1.136B \\
-CLIP4Cir Combiner head & 0.035B & 0.035B \\
-BGE-VL-large (fine-tuned)~\cite{zhou2025megapairs} & 0.428B & 0.428B \\
-BGE-VL-base (fine-tuned)~\cite{zhou2025megapairs} & 0.150B & 0.150B \\
+Qwen2-VL-2B-Instruct & 2.209 & -- & -- \\
+Qwen3-VL-Embedding-2B + LoRA & -- & 2.145 & 1.903$^\dagger$ \\
+Qwen3-VL-Reranker-2B & -- & -- & 1.885$^\dagger$ \\
+SigLIP2-SO400M & 1.136 & 1.136 & -- \\
+Combiner & 0.035 & 0.035 & -- \\
+BGE-VL-large & 0.428 & 0.428 & -- \\
+BGE-VL-base & 0.150 & 0.150 & 0.150 \\
 \midrule
-\textbf{Total Parameters} & \textbf{3.958B} & \textbf{3.894B} \\
+Total (cap: 4.000) & 3.958 & 3.894 & 3.937 \\
 \bottomrule
-\end{tabular}%
-}
+\multicolumn{4}{@{}l@{}}{\footnotesize $^\dagger$ After vocabulary pruning; 4.422 in total without it.}
+\end{tabular}
 \end{table}
 
-\subsection{Stage-1 Retrievers}
+\subsection{Uncertainty-gated cascade}
+\label{sec:gate}
 
-\paragraph{1. Training-Free HyDE Branch (VLM Stack).}
-Given reference image(s) $I_r$ and modification text $T_m$, Qwen2-VL-2B-Instruct generates a concise ($\le 30$ word) target image caption $\hat{c}$. We encode $\hat{c}$, $T_m$, and $I_r$ with frozen SigLIP2-SO400M/14@384~\cite{tschannen2025siglip2} and score each gallery image $g$ by a weighted cosine sum. We enforce an explicit \texttt{max\_pixels} budget on every processor call to prevent token explosion.
+Re-ranking 20 candidates costs far more than the first stage. We re-rank a query only if the first stage is unsure, measured by the margin between its two best scores. A threshold on the margin sets the share of queries that pay for the second stage. A hybrid gate averages the margin signal with the agreement between retrievers (mean reciprocal rank of the fused top result in each retriever's own list).
 
-\paragraph{2. Trained Combiner Head on Frozen SigLIP2.}
-Following CLIP4Cir~\cite{baldrati2023clip4cir}, we train a 34.6M-parameter residual Combiner network $f_\theta(e_{I_r}, e_{T_m}) \in \mathbb{R}^d$ over frozen SigLIP2 embeddings using full-gallery InfoNCE loss~\cite{oord2018cpc} over all 16,939 CIRR training images (masking the reference image and extra positives). Epoch selection uses a 5\% \textbf{train-dev} split held out from CIRR train by reference image so that CIRR val (the public leaderboard) is never used for model selection.
+\subsection{Relevance feedback in score space}
+\label{sec:feedback}
 
-\paragraph{3. End-to-End Fine-Tuned BGE-VL.}
-We fine-tune both BGE-VL-base (0.15B; text tower + last 4 vision blocks, 92M trainable params) and BGE-VL-large (0.43B; 175M trainable params) on CIRR train (and CIRR 0.7 + FashionIQ 0.3 for BGE-VL-base to preserve product/fashion coverage for PinPoint), using gradient checkpointing and in-batch contrastive loss. Because BGE-VL's remote Hub code is incompatible with \texttt{transformers} 5.x~\cite{wolf2020transformers}, we load the identical weights through the native \texttt{CLIPModel} class.
-
-\paragraph{4. Query-Side LoRA on Qwen3-VL-Embedding-2B.}
-Qwen3-VL-Embedding-2B~\cite{li2026qwen3vlembedding} (2.128B, Apache-2.0) encodes composed queries natively with an instruction-following system prompt and last-token pooling ($\le 320$ visual tokens/image). To fine-tune it within a single 24~GB GPU without re-encoding large galleries, we freeze the base model and precompute the base gallery bank once. We attach a query-side LoRA adapter~\cite{hu2021lora,peft2022} ($r{=}16, \alpha{=}32$, 17.4M trainable params across all LLM attention and MLP projections) and optimize full-bank InfoNCE loss with fixed temperature $\tau{=}0.03$ (preventing softmax-sharpening collapse) and atomic resumable checkpointing every 50 steps. At inference time, gallery indexing uses the unmodified base weights and query encoding activates the adapter.
-
-\subsection{Score-Level Fusion and Re-Ranking}
-Because each retriever produces cosine similarities on different scales, we standardize each retriever's gallery score vector per query to zero mean and unit variance~\cite{montague2001zscore} before forming a weighted sum (CombSUM)~\cite{fox1994combsum}:
+In interactive use the searcher can mark shown images as ``more like this'' ($P$) or ``less like this'' ($N$). We adapt Rocchio's method~\cite{rocchio1971} to a fused system by moving scores instead of query vectors, since the retrievers have no common vector space:
 \begin{equation}
-  S(q, g) = \sum_{m \in \mathcal{M}} w_m \, \frac{s_m(q, g) - \mu_{m,q}}{\sigma_{m,q} + \epsilon}.
+  S''(g)=S(g)+\frac{\beta}{|P|}\sum_{p\in P}F(p,g)-\frac{\gamma}{|N|}\sum_{n\in N}F(n,g).
+  \label{eq:feedback}
 \end{equation}
-For the VLM stack, we optionally re-rank the top-$K$ ($K{=}20$) candidates using Qwen2-VL-2B pointwise ``Yes''/``No'' log-odds~\cite{nogueira2020monot5}, blended with stage-1 z-scores. To reduce latency, we also evaluate an uncertainty-gated cascade that invokes the VLM only when the stage-1 top-1/top-2 margin falls below a threshold $\tau$.
+$F(x,g)$ is the image-to-image similarity of $x$ and $g$, standardized per retriever, summed and standardized again. It needs only the stored gallery vectors, so a mark runs no additional model. Images already seen are not shown again.

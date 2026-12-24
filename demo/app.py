@@ -1,13 +1,14 @@
-"""Edit-to-Search: a Gradio shopping assistant on top of our composed image retrieval pipeline.
+"""Simage: a Gradio shopping assistant on top of our composed image retrieval pipeline.
 
     python demo/app.py --lite --gallery cirr-val                    # 8 GB GPU: BGE-VL (+SigLIP2), no VLM
     python demo/app.py --full --gallery folder:/content/extra/fiq --share   # Colab: + Qwen2-VL caption & re-rank
 
 Upload 1-2 reference images (or pick one from the gallery browser), type the edit, optionally list what to avoid,
-and search. Clicking a result makes it the new reference (multi-turn refinement); the history panel keeps every
-turn. All retrieval logic lives in demo/engine.py (see its docstring for the scoring formula).
+and search. Clicking a result makes it the new reference (constraints carry over), or marks it "more / less like
+this", which re-ranks the unseen images from cached embeddings. The history panel keeps every turn. All retrieval logic lives in demo/engine.py (see its docstring for the scoring formula).
 """
 import argparse
+import json
 import random
 import sys
 from pathlib import Path
@@ -30,7 +31,8 @@ def _short(image_id: str) -> str:
 
 def stats_markdown(res: "E.SearchResult", engine: "E.Engine") -> str:
     names = {"vlm_caption": "VLM target caption (HyDE)", "encode_query": "encode query (all towers)",
-             "fuse": "z-fuse scores", "negation": "negation (must-avoid)", "rank": "mask + top-k",
+             "fuse": "z-fuse scores", "negation": "negation (must-avoid)",
+             "feedback": "relevance feedback (cached embeddings)", "rank": "mask + top-k",
              "vlm_rerank": f"VLM yes/no re-rank (top {engine.rerank_k})",
              "deep_rerank": f"deep search: Qwen3-VL-Reranker (top {engine.deep_k})", "total": "**total**"}
     rows = ["| stage | ms | peak GPU GiB |", "|---|---:|---:|"]
@@ -46,25 +48,41 @@ def stats_markdown(res: "E.SearchResult", engine: "E.Engine") -> str:
     return "\n".join(rows) + tail
 
 
-def build_ui(engine: "E.Engine", k_default: int = 12, n_browse: int = 48, seed: int = 0):
+CSS = """#browse .grid-wrap, #results .grid-wrap, #history .grid-wrap {overflow-x: hidden}
+#browse .grid-container, #history .grid-container {grid-template-columns: repeat(6, minmax(0, 1fr)) !important}
+/* a click acts at once, so the last clicked position must not stay marked on the next page of results */
+#results .thumbnail-item.selected:not(:hover), #history .thumbnail-item.selected:not(:hover) {
+  --ring-color: var(--border-color-primary); border-color: var(--border-color-primary); filter: none}"""
+CLICK = ["Refine from it", "More like this", "Less like this"]
+
+
+def load_examples(gal: "E.Gallery") -> list[dict]:
+    """[{"ref": gallery id, "text": edit}] from demo/examples.json, limited to images this gallery has."""
+    f = Path(__file__).resolve().parent / "examples.json"
+    rows = json.loads(f.read_text(encoding="utf-8")) if f.exists() else []
+    return [r for r in rows if r["ref"] in gal.pos]
+
+
+def build_ui(engine: "E.Engine", k_default: int = 12, n_browse: int = 24, seed: int = 0):
     import gradio as gr
 
     gal = engine.gallery
     rng = random.Random(seed)
+    examples = load_examples(gal)
 
     def sample_browse():
         ids = rng.sample(gal.ids, min(n_browse, len(gal)))
-        return ids, [(_thumb(gal.get(i), 160), _short(i)) for i in ids]
+        return ids, [(_thumb(gal.get(i), 160), None) for i in ids]
 
     first_ids, first_items = sample_browse()
+    no_feedback = {"more": [], "less": [], "seen": []}
 
-    with gr.Blocks(title="Edit-to-Search") as demo:
-        gr.Markdown("## Edit-to-Search: find it, then tell us what to change\n"
-                    "Pick or upload a reference, describe the edit (*same lamp but in brass*, *this dress without "
-                    "sleeves*), and search. Click a result to refine from it.")
+    with gr.Blocks(title="Simage") as demo:
+        gr.Markdown("## Simage\nStart from one picture and branch out to similar real images that match your words.")
         refs_state = gr.State([None, None])     # gallery id per reference slot (None = uploaded image)
         results_state = gr.State([])            # ids in the result grid
-        history_state = gr.State([])            # [{"ref": id or PIL, "text", "avoid", "top1"}]
+        history_state = gr.State([])            # [{"ref": id or PIL, "text", "avoid", "top1", "action"}]
+        fb_state = gr.State(no_feedback)        # marks for the current query, and the images already shown
         browse_state = gr.State(first_ids)
         # the edit text the detected box was computed from; a hidden Textbox (not a State) so it reaches run()
         # in the same browser snapshot as the box itself
@@ -73,56 +91,58 @@ def build_ui(engine: "E.Engine", k_default: int = 12, n_browse: int = 48, seed: 
         with gr.Row():
             with gr.Column(scale=2):
                 with gr.Row():
-                    ref1 = gr.Image(type="pil", label="Reference 1", height=220, sources=["upload", "clipboard"])
-                    ref2 = gr.Image(type="pil", label="Reference 2 (optional)", height=220,
+                    ref1 = gr.Image(type="pil", label="Reference image", height=200, elem_id="ref1", sources=["upload", "clipboard"])
+                    ref2 = gr.Image(type="pil", label="Second image (optional)", height=200, elem_id="ref2",
                                     sources=["upload", "clipboard"])
-                text = gr.Textbox(label="Edit", placeholder="e.g. same dress but red, without sleeves (Enter = search)", lines=1)
-                detected = gr.Textbox(label="Detected constraint (from 'without X' / 'no X' / 'not X'; editable)",
-                                      placeholder="nothing detected")
-                avoid = gr.Textbox(label="Must avoid (comma-separated)", placeholder="e.g. logo, stripes")
-                with gr.Row():
-                    mode = gr.Radio(engine.modes, value=engine.modes[-1], label="Mode",
-                                    info="full = + VLM caption and re-rank" if len(engine.modes) > 1 else
-                                    "start with --full for the VLM stages")
-                    lam = gr.Slider(0, 2, value=engine.neg_lambda, step=0.05, label="Negation strength λ")
-                    k = gr.Slider(4, 48, value=k_default, step=1, label="Results (K)")
-                deep = gr.Checkbox(False, label=f"Deep search (Qwen3-VL-Reranker re-scores the top {engine.deep_k}; "
-                                   "slower, usually better)", visible=engine.deep is not None)
+                text = gr.Textbox(label="What should change?", lines=1,
+                                  placeholder="e.g. same dress but red, without sleeves")
                 with gr.Row():
                     search_btn = gr.Button("Search", variant="primary")
                     reset_btn = gr.Button("New session")
-                with gr.Accordion("Pick a reference from the gallery", open=True):
-                    slot = gr.Radio(["Reference 1", "Reference 2"], value="Reference 1", label="Picked image goes to")
-                    browse = gr.Gallery(value=first_items, columns=8, height=260, allow_preview=False,
-                                        label=f"Gallery sample ({gal.name}, {len(gal)} images)")
+                ex_btns = []
+                if examples:
+                    gr.Markdown("**Try an example**")
+                    with gr.Row():
+                        ex_btns = [gr.Button(e["text"], size="sm") for e in examples]
+                with gr.Row():
+                    detected = gr.Textbox(label="Avoid (read from your text)", placeholder="nothing detected")
+                    avoid = gr.Textbox(label="Always avoid (kept for the whole session)", placeholder="e.g. logo, stripes")
+                gr.Markdown(f"**Or pick a reference** ({len(gal):,} images)")
+                browse = gr.Gallery(value=first_items, columns=6, height=300, allow_preview=False, elem_id="browse",
+                                    show_label=False)
+                with gr.Row():
+                    slot = gr.Radio(["Reference image", "Second image"], value="Reference image", show_label=False,
+                                    container=False)
                     shuffle = gr.Button("Show other images", size="sm")
+                with gr.Accordion("Settings", open=False):
+                    mode = gr.Radio(engine.modes, value=engine.modes[-1], label="Mode", visible=len(engine.modes) > 1,
+                                    info="full = + VLM caption and re-rank")
+                    deep = gr.Checkbox(False, label=f"Deep search: a re-ranker re-checks the top {engine.deep_k} "
+                                       "(slower)", visible=engine.deep is not None)
+                    lam = gr.Slider(0, 2, value=engine.neg_lambda, step=0.05, label="How strongly to avoid (λ)")
+                    k = gr.Slider(4, 48, value=k_default, step=1, label="Results per page")
             with gr.Column(scale=3):
-                status = gr.Markdown("")
-                caption = gr.Markdown("", visible=True)
-                results = gr.Gallery(label="Results (click one to make it the new reference)", columns=4,
-                                     height=520, allow_preview=False)
-                with gr.Accordion("Latency and GPU memory", open=True):
-                    stats = gr.Markdown("")
-                with gr.Accordion("Session history", open=True):
-                    history = gr.Gallery(label="References used, per turn (click to go back)", columns=6,
-                                         height=170, allow_preview=False)
+                status = gr.Markdown("Pick or upload a reference image to start.", elem_id="status")
+                action = gr.Radio(CLICK, value=CLICK[0], label="Clicking a result means")
+                results = gr.Gallery(show_label=False, columns=4, height="auto", allow_preview=False, elem_id="results")
+                caption = gr.Markdown("")
+                with gr.Accordion("Session history (click to go back)", open=True):
+                    history = gr.Gallery(show_label=False, columns=6, height=150, allow_preview=False, elem_id="history")
                     history_md = gr.Markdown("")
+                with gr.Accordion("Speed and memory", open=False):
+                    stats = gr.Markdown("")
 
         # ---- callbacks
         def on_text(t):
-            return ", ".join(E.extract_negations(t or "")), t or ""
+            return ", ".join(E.parse_constraints(t or "")), t or ""
 
         def on_browse(evt: gr.SelectData, ids, which, refs):
             i = ids[evt.index]
             refs = list(refs)
-            s = 0 if which == "Reference 1" else 1
+            s = 0 if which == "Reference image" else 1
             refs[s] = i
             upd = gr.update(value=gal.get(i))
             return (upd, gr.update(), refs) if s == 0 else (gr.update(), upd, refs)
-
-        def on_shuffle():
-            ids, items = sample_browse()
-            return ids, items
 
         def slot_cleared(s):
             def f(refs):
@@ -131,86 +151,106 @@ def build_ui(engine: "E.Engine", k_default: int = 12, n_browse: int = 48, seed: 
                 return refs
             return f
 
-        def run(im1, im2, refs, t, det, src, av, md, lmb, kk, dp, hist):
-            refs_in = []
-            for im, rid in ((im1, refs[0]), (im2, refs[1])):
-                if rid is not None:
-                    refs_in.append(rid)
-                elif im is not None:
-                    refs_in.append(im)
-            if not refs_in:
-                raise gr.Error("Upload a reference image or pick one from the gallery first.")
-            if (src or "") != (t or ""):        # box not yet refreshed for this text (fast Enter): recompute
-                det = ", ".join(E.extract_negations(t or ""))
-            phrases = E.parse_avoid(det) + [p for p in E.parse_avoid(av) if p not in E.parse_avoid(det)]
-            try:
-                res = engine.search(refs_in, t or "", avoid=phrases, k=int(kk), mode=md, neg_lambda=float(lmb),
-                                    deep=bool(dp))
-            except ValueError as e:
-                raise gr.Error(str(e))
-            items = []
-            for h in res.results:
-                cap = f"#{h.rank} · {h.score:.2f}"
-                if h.rerank_score is not None:
-                    cap += f" · {'RR' if res.deep else 'VLM'} {h.rerank_score:+.1f}"
-                items.append((_thumb(gal.get(h.image_id)), cap + f" · {_short(h.image_id)}"))
-            cap_md = (f"**Imagined target (VLM caption):** _{res.caption}_" if res.caption else
-                      "_Lite mode: no VLM caption._")
-            if res.avoid:
-                cap_md += f"  \n**Avoiding:** {', '.join(res.avoid)} (λ = {float(lmb):g})"
-            first = refs_in[0]
-            hist = list(hist) + [{"ref": first, "text": t or "", "avoid": res.avoid,
-                                  "top1": res.results[0].image_id if res.results else None,
-                                  "mode": res.mode + (" + deep" if res.deep else ""),
-                                  "ms": res.timings["total"]}]
-            hist_items, hist_md = render_history(hist)
-            msg = f"Turn {len(hist)}: {len(res.results)} results in {res.timings['total']:,.0f} ms."
-            return (items, [h.image_id for h in res.results], cap_md, stats_markdown(res, engine), hist,
-                    hist_items, hist_md, msg, det, t or "")
-
         def render_history(hist):
-            items, rows = [], ["| turn | reference | edit | avoid | top-1 | mode | ms |", "|---|---|---|---|---|---|---:|"]
+            items, rows = [], ["| turn | change | avoid | how | ms |", "|---|---|---|---|---:|"]
+
             def cell(x):  # one table row per turn
                 return " ".join(str(x).split()).replace("|", "/")
             for n, h in enumerate(hist, 1):
                 r = h["ref"]
-                im = gal.get(r) if isinstance(r, str) else r
-                items.append((_thumb(im, 160), f"T{n}: {cell(h['text'])[:40]}"))
-                rows.append(f"| {n} | {_short(r) if isinstance(r, str) else 'upload'} | {cell(h['text'])} | "
-                            f"{cell(', '.join(h['avoid']))} | {_short(h['top1']) if h['top1'] else ''} | {h['mode']} | "
-                            f"{h['ms']:,.0f} |")
+                items.append((_thumb(gal.get(r) if isinstance(r, str) else r, 160), f"{n}: {cell(h['text'])[:40]}"))
+                rows.append(f"| {n} | {cell(h['text'])} | {cell(', '.join(h['avoid']))} | {h['action']} | {h['ms']:,.0f} |")
             return items, ("\n".join(rows) if hist else "")
 
-        def on_result(evt: gr.SelectData, ids):
+        def do_search(im1, im2, refs, t, det, src, av, md, lmb, kk, dp, hist, fb, act="search"):
+            """One turn -> values for run_outputs."""
+            refs_in = [rid if rid is not None else im for im, rid in ((im1, refs[0]), (im2, refs[1]))
+                       if rid is not None or im is not None]
+            if not refs_in:
+                raise gr.Error("Upload a reference image or pick one from the gallery first.")
+            if (src or "") != (t or ""):        # box not yet refreshed for this text (fast Enter): recompute
+                det = ", ".join(E.parse_constraints(t or ""))
+            phrases = E.parse_avoid(E.parse_avoid(det) + E.parse_avoid(av))
+            earlier = [h["ref"] for h in hist if isinstance(h["ref"], str)]
+            try:
+                res = engine.search(refs_in, t or "", avoid=phrases, k=int(kk), mode=md, neg_lambda=float(lmb),
+                                    deep=bool(dp), more=fb["more"], less=fb["less"], exclude=earlier + fb["seen"])
+            except ValueError as e:
+                raise gr.Error(str(e))
+            items = []
+            for h in res.results:
+                cap = f"#{h.rank} · {h.score:.1f}"
+                if h.rerank_score is not None:
+                    cap += f" · re-rank {h.rerank_score:+.1f}"
+                items.append((_thumb(gal.get(h.image_id)), cap))
+            notes = []
+            if res.caption:
+                notes.append(f"**We are looking for:** {res.caption}")
+            if res.avoid:
+                notes.append(f"**Avoiding:** {', '.join(res.avoid)}")
+            if res.more or res.less:
+                notes.append(f"**Feedback:** {len(res.more)} more like this, {len(res.less)} less like this "
+                             "(images you have already seen are hidden)")
+            hist = list(hist) + [{"ref": refs_in[0], "text": t or "", "avoid": res.avoid, "action": act,
+                                  "top1": res.results[0].image_id if res.results else None,
+                                  "ms": res.timings["total"]}]
+            shown = [h.image_id for h in res.results]
+            fb = {"more": fb["more"], "less": fb["less"], "seen": fb["seen"] + shown}
+            hist_items, hist_md = render_history(hist)
+            msg = (f"Turn {len(hist)}: {len(shown)} results in {res.timings['total']:,.0f} ms." if shown else
+                   "No unseen images left. Press Search to start this query again.")
+            return (gr.update(value=items, selected_index=None), shown, "  \n".join(notes), stats_markdown(res, engine), hist, hist_items, hist_md, msg,
+                    det, t or "", fb)
+
+        def run(im1, im2, refs, t, det, src, av, md, lmb, kk, dp, hist):
+            return do_search(im1, im2, refs, t, det, src, av, md, lmb, kk, dp, hist, no_feedback)
+
+        def on_result(evt: gr.SelectData, act, ids, im1, im2, refs, t, det, src, av, md, lmb, kk, dp, hist, fb):
+            """Refine: the image becomes the reference and constraints stay. More / less: re-rank the unseen images."""
             i = ids[evt.index]
-            return (gr.update(value=gal.get(i)), gr.update(value=None), [i, None], "", "",
-                    f"Reference set to result #{evt.index + 1} ({_short(i)}). Type the next edit and search.")
+            if act == CLICK[0]:
+                keep = ", ".join(E.parse_avoid(E.parse_avoid(av) + E.parse_avoid(det)))
+                skip = [gr.skip()] * 7
+                return (gr.update(value=gal.get(i)), gr.update(value=None), [i, None], "", keep, *skip,
+                        f"Now refining from result #{evt.index + 1}. What should change next?"
+                        + (f" Still avoiding: {keep}." if keep else ""), "", "", no_feedback)
+            key = "more" if act == CLICK[1] else "less"
+            fb = {**fb, key: fb[key] + [i]}
+            return (*[gr.skip()] * 5, *do_search(im1, im2, refs, t, det, src, av, md, lmb, kk, dp, hist, fb, act.lower()))
 
         def on_history(evt: gr.SelectData, hist):
             r = hist[evt.index]["ref"]
-            im = gal.get(r) if isinstance(r, str) else r
-            return (gr.update(value=im), gr.update(value=None), [r if isinstance(r, str) else None, None],
-                    hist[evt.index]["text"], f"Back to the reference of turn {evt.index + 1}.")
+            return (gr.update(value=gal.get(r) if isinstance(r, str) else r), gr.update(value=None),
+                    [r if isinstance(r, str) else None, None], hist[evt.index]["text"], hist[:evt.index],
+                    f"Back to turn {evt.index + 1}. Press Search to run it again.")
 
         def on_reset():
-            return (None, None, [None, None], "", "", "", [], [], [], "", "", "", [], "New session.")
+            return (None, None, [None, None], "", "", "", [], [], [], "", "", "", [], no_feedback, CLICK[0],
+                    "New session. Pick or upload a reference image to start.")
 
-        text.change(on_text, text, [detected, det_src])
-        browse.select(on_browse, [browse_state, slot, refs_state], [ref1, ref2, refs_state])
-        shuffle.click(on_shuffle, None, [browse_state, browse])
-        ref1.upload(slot_cleared(0), refs_state, refs_state)
-        ref1.clear(slot_cleared(0), refs_state, refs_state)
-        ref2.upload(slot_cleared(1), refs_state, refs_state)
-        ref2.clear(slot_cleared(1), refs_state, refs_state)
+        quiet = dict(show_progress="hidden")                      # no spinners over the boxes the user types in
+        busy = dict(show_progress="minimal", show_progress_on=status)
+        text.change(on_text, text, [detected, det_src], **quiet)
+        browse.select(on_browse, [browse_state, slot, refs_state], [ref1, ref2, refs_state], **quiet)
+        shuffle.click(sample_browse, None, [browse_state, browse], **quiet)
+        for im, s in ((ref1, 0), (ref2, 1)):
+            im.upload(slot_cleared(s), refs_state, refs_state, **quiet)
+            im.clear(slot_cleared(s), refs_state, refs_state, **quiet)
         run_inputs = [ref1, ref2, refs_state, text, detected, det_src, avoid, mode, lam, k, deep, history_state]
         run_outputs = [results, results_state, caption, stats, history_state, history, history_md, status,
-                       detected, det_src]
-        search_btn.click(run, run_inputs, run_outputs)
-        text.submit(run, run_inputs, run_outputs)
-        results.select(on_result, results_state, [ref1, ref2, refs_state, text, detected, status])
-        history.select(on_history, history_state, [ref1, ref2, refs_state, text, status])
+                       detected, det_src, fb_state]
+        search_btn.click(run, run_inputs, run_outputs, **busy)
+        text.submit(run, run_inputs, run_outputs, **busy)
+        for btn, ex in zip(ex_btns, examples):
+            btn.click(lambda ex=ex: (gal.get(ex["ref"]), None, [ex["ref"], None], ex["text"], "", []), None,
+                      [ref1, ref2, refs_state, text, avoid, history_state], **quiet).then(
+                run, run_inputs, run_outputs, **busy)
+        results.select(on_result, [action, results_state] + run_inputs + [fb_state],
+                       [ref1, ref2, refs_state, text, avoid] + run_outputs, **busy)
+        history.select(on_history, history_state, [ref1, ref2, refs_state, text, history_state, status], **quiet)
         reset_btn.click(on_reset, None, [ref1, ref2, refs_state, text, detected, avoid, results_state,
-                                         history_state, history, history_md, caption, stats, results, status])
+                                         history_state, history, history_md, caption, stats, results, fb_state,
+                                         action, status], **quiet)
     return demo
 
 
@@ -254,7 +294,7 @@ def main(argv=None):
                          deep_weight=a.deep_weight, device=a.device, cache_dir=a.cache_dir)
     engine = E.build_engine(cfg)
     demo = build_ui(engine, k_default=a.k)
-    demo.queue(default_concurrency_limit=1).launch(share=a.share, server_name=a.host, server_port=a.port)
+    demo.queue(default_concurrency_limit=1).launch(css=CSS, share=a.share, server_name=a.host, server_port=a.port)
 
 
 if __name__ == "__main__":

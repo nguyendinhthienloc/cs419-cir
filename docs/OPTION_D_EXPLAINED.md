@@ -81,6 +81,8 @@ Option D ties together **three** lightweight, well-motivated extensions on top o
 - **How we validate it scientifically:** Filter CIRR val and FashionIQ val for real queries containing negation words (`"no "`, `"not "`, `"without "`, `"remove "`, `"instead of"`), and measure R@1 / R@5 / mAP@10 **before vs. after** negation subtraction!
 
 ### Pillar 3: Interactive "Edit-to-Search" Product Demo (`demo/app.py`)
+
+(Renamed **Simage** on 2026-12-24.)
 Turns the research pipeline into a real e-commerce / Pinterest-style product:
 - **Fast search (~143 ms/query)** over **25,136 FashionIQ product images** (dresses, shirts, tops/tees) + CIRR natural images.
 - **Multi-turn refinement:** Click any retrieved result $\rightarrow$ it becomes the new reference image $\rightarrow$ type the next edit (*conversational CIR*).

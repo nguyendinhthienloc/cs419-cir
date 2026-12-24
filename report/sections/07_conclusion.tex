@@ -1,0 +1,17 @@
+\section{Conclusion}
+
+\textbf{RQ1.} Under a 4B cap, parameters were best spent on retrievers trained for composed queries. Fine-tuning them gave more than re-ranking, and one strong 2B embedder replaced a 2B captioner and re-ranker at about a twentieth of the query time. \textbf{RQ2.} Gains on CIRR did not carry over in order: on PinPoint, a smaller first stage with a zero-shot re-ranker scored higher than our best CIRR system, by a small margin. \textbf{RQ3.} Re-ranking about half of the queries, selected by score margin, kept nearly all of the benefit in a replay on CIRR. \textbf{RQ4.} For simulated users, two marks per page recovered more than half of the targets that paging alone had missed after four pages, using only stored vectors.
+
+The gate and the feedback were not part of a submission. The next experiments are to apply the gate to the PinPoint re-ranker, which would cut its cost, and to test Simage with real users.
+
+\section*{Statements}
+
+\paragraph{Reproducibility and data availability.} Code, tests, the experiment log and instructions are in the project repository, \url{https://github.com/nguyendinhthienloc/cs419-cir}, which is private during the course; \todo{give the teaching team access or attach the source code}. Model weights and datasets are public and cited above; apart from the examples in our figures and video, we redistribute none of the images.
+
+\paragraph{Ethics.} The study uses public datasets and simulated users, and no human participants took part. The image collections contain photographs of people taken from the web. We did not try to identify anyone. A retrieval system can reproduce biases of its training data, which we did not measure.
+
+\paragraph{Use of AI tools.} Claude Code (Anthropic) wrote most of the code, ran experiments under the authors' direction, and drafted this report and the demonstration video. Gemini, through Antigravity, reviewed code and licenses, contributed to the LoRA training code and managed some Colab runs. ElevenLabs generated the voice in the video. None of these tools is part of the retrieval pipeline, and no proprietary API was used for retrieval. The authors are responsible for the content. A dated log is in \texttt{docs/AI\_USAGE.md}.
+
+\paragraph{Author contributions.} \todo{Each member's role, e.g.\ conceptualization, software, experiments, writing}.
+
+\paragraph{Funding and competing interests.} \todo{Confirm: no external funding and no competing interests}. Compute was a paid Google Colab subscription and a personal laptop.

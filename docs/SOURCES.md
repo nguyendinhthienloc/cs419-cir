@@ -56,6 +56,17 @@ Notes:
 | **LoRA** (low-rank adapters) | Query-side fine-tune of Qwen3-VL-Embedding-2B (`scripts/finetune_qwen3emb.py`: r=16, alpha=32, dropout 0.05 on the LLM attention + MLP projections, 17,432,576 params; frozen base-model gallery) | Hu et al., "LoRA: Low-Rank Adaptation of Large Language Models", arXiv [2106.09685](https://arxiv.org/abs/2106.09685), 2021 (ICLR 2022) | `hu2021lora` |
 | **Must-avoid soft filtering** (proposed, not yet built) | PinPoint negation queries | Jung et al., "Soft Filtering: Guiding Zero-shot Composed Image Retrieval with Prescriptive and Proscriptive Constraints", arXiv [2512.20781](https://arxiv.org/abs/2512.20781), 2025 | `jung2025soft` |
 
+Added for the report (2026-12-24):
+
+| Idea | Where we use it | Source | BibTeX key |
+|---|---|---|---|
+| **Relevance feedback** | `demo/engine.py`, `scripts/eval_feedback.py` (moved from query vectors to scores) | Rocchio, in Salton (ed.), The SMART Retrieval System, 1971 | `rocchio1971` |
+| **Simulated-user evaluation of interactive image retrieval** | `scripts/eval_feedback.py` | Guo et al., NeurIPS 2018, arXiv [1805.00145](https://arxiv.org/abs/1805.00145) | `guo2018dialog` |
+| **Cascade ranking** | `scripts/eval_cascade.py` (background) | Wang, Lin, Metzler, SIGIR 2011, doi [10.1145/2009916.2009934](https://doi.org/10.1145/2009916.2009934) | `wang2011cascade` |
+| **TIRG** (origin of the task) | Background | Vo et al., CVPR 2019, doi [10.1109/CVPR.2019.00660](https://doi.org/10.1109/CVPR.2019.00660) | `vo2019tirg` |
+| **CIR survey** | Background | Song et al., ACM TOIS 2025, doi [10.1145/3767328](https://doi.org/10.1145/3767328) | `song2025survey` |
+| **Evidence for the s03 re-ranker** | Choice of s03 | Course repositories [patrick-hwang/CS419_cir_pinpoint](https://github.com/patrick-hwang/CS419_cir_pinpoint), [AmnO-O/Improve-Pinpoint](https://github.com/AmnO-O/Improve-Pinpoint) | `hwang2026pinpoint`, `amno2026improve` |
+
 Further CIR papers are discussed in the research notes but not built on. Their links are in `docs/research/cir_landscape_2026.md` (Sources) and `docs/research/pinpoint_papers.md`. Add BibTeX entries for any of them that the report cites.
 
 ## 4. Tools and compute
@@ -68,6 +79,7 @@ Further CIR papers are discussed in the research notes but not built on. Their l
 | Other Python libraries | numpy, pandas, pyarrow, Pillow, tqdm, PyYAML, sentencepiece, protobuf, pytest (`requirements.txt`) | Cite as software if needed | (none) |
 | Google Colab Pro | NVIDIA L4 (23 GB) for indexing, captioning, re-ranking and fine-tuning. Local development on an RTX 5060 Laptop (8 GB) | https://colab.research.google.com/ (no paper) | (none) |
 | Codabench | Course competition hosting the CIRR public phase and the PinPoint private test. Our best public score was 0.73955 (2nd) | Platform: Xu et al., Patterns 2022, arXiv [2110.05802](https://arxiv.org/abs/2110.05802); public instance https://www.codabench.org/. Competition: https://www.codabench.org/competitions/18798/ (phase 31741 "Training - Public Test") | `xu2022codabench` |
+| ElevenLabs | AI voice for the demo video narration only (`eleven_multilingual_v2`); not used in the retrieval pipeline. Free-plan output needs attribution to elevenlabs.io | https://elevenlabs.io/docs/api-reference/text-to-speech/convert | (none) |
 | Course brief | `docs/CS419-Project-Description.pdf`: ≤4B total params, no proprietary APIs, PinPoint as private test | (course document) | (none) |
 
 ## 5. Items I could not verify

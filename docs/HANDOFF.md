@@ -1,6 +1,13 @@
-# Handoff: CS419 Composed Image Retrieval (state as of 2026-12-21)
+# Handoff: CS419 Composed Image Retrieval (state as of 2026-12-24)
 
-**Now (2026-12-21): the private PinPoint phase is open; final submission deadline Dec 23.** Jump to §6 for the exact next steps. Tool/MCP setup: `docs/TOOLING.md`. Project rules: `CLAUDE.md`.
+**Now (2026-12-24): Codabench is closed (best logged private score 0.2258, s03). Report and code are due Dec 31.**
+
+- **Report:** `report/main.tex` + `report/sections/`, ACM SIGIR format, complete draft. Build with `latexmk -pdf main.tex` in `report/` (writes `report/main.pdf`, git-ignored). Red `[...]` text marks what only the team can fill in: teammates, contributions, funding and competing interests, repository access.
+- **Demo video:** `demo/video/simage.mp4`; how to rebuild it is in `demo/README.md`.
+- **Still open:** the Codabench score of s02 was never logged; if known, add it to EXPERIMENTS.md §22 and Table 6 of the report.
+- §6 below is history: the PinPoint runs are done.
+
+Tool/MCP setup: `docs/TOOLING.md`. Project rules: `CLAUDE.md`.
 
 Read this first, then `docs/EXPERIMENTS.md` (every result, in order), `docs/ARCHITECTURE.md` (module contracts) and `docs/BONUS_PLAN.md`.
 
@@ -30,7 +37,7 @@ Read this first, then `docs/EXPERIMENTS.md` (every result, in order), `docs/ARCH
 | Research | `docs/research/cir_landscape_2026.md`, `docs/research/pinpoint_papers.md` |
 | Bibliography | `docs/SOURCES.md`, `docs/references.bib`: **add every new model, dataset or paper there** |
 | AI-usage log (required for the report) | `docs/AI_USAGE.md` |
-| Bonus demo | `demo/app.py` + `demo/engine.py` (Gradio "Edit-to-Search"), `docs/BONUS_PLAN.md` |
+| Bonus demo | `demo/app.py` + `demo/engine.py` (Gradio "Simage"), `docs/BONUS_PLAN.md` |
 
 ## 3. Machines
 - **Colab Pro, NVIDIA L4 24 GB** (an A100 is rarely available). It is driven through the `colab-mcp` tools, which need the user's Chrome tab with the notebook open. Background jobs run with `nohup bash /content/<job>.sh > /content/logs/<job>.log 2>&1 &`, and are polled with short cells. Cells longer than ~25 min time out the MCP. Set `CIR_ROOT=/content/drive/MyDrive/cs419-cir`.
@@ -59,7 +66,7 @@ Submission history and all ablations are in EXPERIMENTS.md ("Submission history"
   - multi-image: label `Image 1:/Image 2:`;
   - negation: subtract the "must-avoid" score.
 
-## 6. In progress / next (PinPoint final run)
+## 6. PinPoint final run (done, kept for reference)
 Public-phase scores do not carry over: each Codabench phase is scored on its own data, so a new `submission.csv` for the 7,635 PinPoint queries is needed.
 
 Done (branch `pinpoint-private-split`; code zip v15 = 34f6646):
