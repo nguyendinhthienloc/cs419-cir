@@ -1,5 +1,7 @@
 # Codabench project: Composed Image Retrieval (CIR)
 
+> **Continuing this project? Start with [docs/START_HERE.md](docs/START_HERE.md)** (Vietnamese): the task, progress, open work, every data/weights link, and a [Colab notebook](https://colab.research.google.com/github/nguyendinhthienloc/cs419-cir/blob/main/notebooks/team_start.ipynb) that goes from the shared data to a submission `.zip`.
+
 Source: [CS419-Project-Description.pdf](docs/CS419-Project-Description.pdf) (CS419, 24APCS, Fall 2026).
 
 ## Task
@@ -45,6 +47,7 @@ HyDE's idea of generating the target and then searching with it carries over to 
 | `data/codabench/` | Codabench CSVs: `public-inputs/` (CIRR val), `private-inputs/` (PinPoint, image URLs), `train-data/` (CIRR train + gt). Downloaded zips sit here too (git-ignored) |
 | `tests/` | pytest suite |
 | `demo/` | Simage bonus demo (`app.py`, `engine.py`) |
+| `notebooks/team_start.ipynb` | For teammates: shared Drive data → train → submission zip |
 | `notebooks/colab_run.ipynb` | End-to-end Colab run with data on Google Drive |
 | `report/` | LaTeX report (`main.tex`, `sections/`); build with `latexmk` |
 | `docs/` | Handoff, experiments, architecture, sources, AI-use log, research notes, reviews, course brief |

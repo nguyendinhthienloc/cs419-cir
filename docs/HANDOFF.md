@@ -26,7 +26,7 @@ Read this first, then `docs/EXPERIMENTS.md` (every result, in order), `docs/ARCH
 ## 2. Where things live
 | What | Where |
 |---|---|
-| Code (git) | `D:\CIR`, remote https://github.com/nguyendinhthienloc/cs419-cir (private). PinPoint work is on branch `pinpoint-private-split` (commit 4b47a50, not yet merged into `main`) |
+| Code (git) | `D:\CIR`, remote https://github.com/nguyendinhthienloc/cs419-cir (public since 2026-12-28; everything is on `main`). Guide for new teammates: `docs/START_HERE.md` |
 | Private test inputs | `data/codabench/private-inputs/{queries,images}.csv` (committed): 7,635 queries (1,006 with 2 reference images), 109,600 images given as `https://i.pinimg.com/...jpg` URLs. No gt. |
 | Drive root (`CIR_ROOT` on Colab) | https://drive.google.com/drive/folders/1HevlXMvcuNqs_JJlRdxoGS4PRnDQVJ8X , mounted as `/content/drive/MyDrive/cs419-cir` |
 | Drive code zips | folder `code/` (https://drive.google.com/drive/folders/1h1oNsyeu0UYEXk4Z7kzRbobQMCIav8nh); latest is **cs419-cir-v15.zip** (https://drive.google.com/file/d/1Bdra1CfF64sPcSUsdoPYJl3jrYQT9iZc/view; commit 34f6646: PinPoint private split, missing-image placeholder, `CIR_IMAGE_ROOT`). PinPoint images: `data/pinpoint_images.zip` (7.04 GB, 109,598 of 109,600; 2 URLs return 403); unzip to `/content/pinpoint_images` and set `CIR_IMAGE_ROOT` to it. Build with `git archive --format=zip HEAD`, upload, unzip on Colab into `/content/vNN` |
