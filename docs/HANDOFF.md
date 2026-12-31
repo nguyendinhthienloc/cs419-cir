@@ -2,7 +2,7 @@
 
 **Now (2026-12-24): Codabench is closed (best logged private score 0.2258, s03). Report and code are due Dec 31.**
 
-- **Report:** `report/main.tex` + `report/sections/`, ACM SIGIR format, complete draft. Build with `latexmk -pdf main.tex` in `report/` (writes `report/main.pdf`, git-ignored). Red `[...]` text marks what only the team can fill in: teammates, contributions, funding and competing interests, repository access.
+- **Report:** `report/main.tex` + `report/sections/`, ACM SIGIR format, complete draft. Build with `latexmk -pdf main.tex` in `report/` (writes `report/main.pdf`, git-ignored). The team's names, contributions and funding statement are filled in (2026-12-31).
 - **Demo video:** `demo/video/simage.mp4`; how to rebuild it is in `demo/README.md`.
 - **Final private rank: 13th of 17** (s03, 0.2258; first place 0.3063); final public rank 11th of 15 (0.7558). s02 was never submitted. Both phases closed on 2026-12-30 23:59 local, so no new scores are possible.
 - §6 below is history: the PinPoint runs are done.

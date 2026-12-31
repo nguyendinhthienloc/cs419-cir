@@ -29,7 +29,7 @@ Mọi kết quả nằm trong [EXPERIMENTS.md](EXPERIMENTS.md), bối cảnh k�
 
 ## 3. Còn gì để làm
 Bắt buộc trước 31/12:
-- [ ] Điền các chỗ `[...]` màu đỏ trong [report/](../report): tên thành viên, đóng góp.
+- [x] Điền các chỗ `[...]` màu đỏ trong [report/](../report): tên thành viên, đóng góp.
 - [x] s02 chưa từng được nộp nên không có điểm. Hạng cuối: private 13/17, public 11/15 (EXPERIMENTS.md §22).
 
 Ý tưởng để thử:
