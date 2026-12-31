@@ -36,6 +36,7 @@ Features:
 ```powershell
 $env:HF_HOME = "D:/CIR/cache/hf"          # C: is full
 .venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe scripts\fetch_data.py                            # first time: CIRR val images, about 230 MB
 .venv\Scripts\python.exe demo\app.py --lite --gallery cirr-val           # http://127.0.0.1:7860
 # smaller/faster variants
 .venv\Scripts\python.exe demo\app.py --lite --gallery cirr-val --gallery-limit 200 --bge base --zero-shot --siglip none
@@ -59,9 +60,7 @@ res.results[0].image_id, res.timings, res.avoid
 ```python
 from google.colab import drive; drive.mount('/content/drive')
 %cd /content
-from google.colab import userdata   # private repo: GH_TOKEN Colab secret, as in notebooks/colab_run.ipynb
-tok = userdata.get('GH_TOKEN').strip()
-!git clone https://{tok}@github.com/nguyendinhthienloc/cs419-cir.git CIR
+!git clone https://github.com/nguyendinhthienloc/cs419-cir.git CIR
 %cd /content/CIR
 !pip -q install -r requirements.txt
 import os
@@ -93,7 +92,8 @@ re-rank scores.
 ## Video
 
 `demo/video/simage.mp4` (2 min 17 s, ElevenLabs narration, subtitles in the `.srt`) and
-`simage_silent.mp4` (captions only). `scripts/film_demo.py` films the running app and edits the result:
+`simage_silent.mp4` (captions only). The closing line gives scores of 0.76 and 0.23: these belong to our larger
+competition systems (Sub #10 and s03), not to the 0.78B app in the video. `scripts/film_demo.py` films the running app and edits the result:
 
 ```powershell
 .venv\Scripts\python.exe demo\app.py --lite --gallery cirr-val --zero-shot --siglip google/siglip-base-patch16-224   # keep running

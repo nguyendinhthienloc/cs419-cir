@@ -20,9 +20,11 @@ Figure~\ref{fig:examples} shows one success and four typical problems. We chose 
 \paragraph{Several right answers.} For ``Place the brown dog on a leash'' the first result fits the request, but CIRR accepts only one target. R@1 on CIRR therefore understates useful results. PinPoint, with several positives per query, addresses this weakness.
 
 \subsection{Limitations}
+\label{sec:limits}
 
 \begin{itemize}
   \item \textbf{Tuning on the public test split.} See Section~\ref{sec:tuned}. The FashionIQ and private results are the better guide to generalization.
+  \item \textbf{Label errors in PinPoint.} In December 2026 the authors released version 2.0~\cite{pinpoint2026v2}. It removes 812 of 895 two-image queries whose labels had been copied from unrelated queries, and restores 3,410 reference images that an earlier update had replaced. The private test has 7,635 queries, the size of the release before this correction. We do not know which labels the course server uses. If it uses the earlier ones, small differences between our private scores and any conclusion about two-image queries are unreliable.
   \item \textbf{Two scored private runs.} They differ in several components at once, so they do not isolate the effect of re-ranking on PinPoint.
   \item \textbf{No breakdown on PinPoint.} The server returns one number. We cannot say how the system handles two-image queries, hard negatives or paraphrases.
   \item \textbf{Possible overlap in pretraining.} The training data of Qwen3-VL-Embedding probably includes CIRR \emph{train}. We cannot verify whether any public model has seen validation images.

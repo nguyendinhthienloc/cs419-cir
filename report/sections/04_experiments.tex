@@ -2,7 +2,7 @@
 
 \subsection{Setup}
 
-\paragraph{Data.} Table~\ref{tab:datasets} declares every dataset. We hold out 5\% of CIRR train, split by reference image, as a \emph{train-dev} set for choosing epochs. PinPoint's labels are public, but we did not open them, and we did not train, tune or select a model on PinPoint. LaSCo and UltraEdit were tried for the Combiner and are not used in any final system. We removed one LaSCo image that nearly duplicated a CIRR validation image (SigLIP2 cosine $\geq 0.95$).
+\paragraph{Data.} Table~\ref{tab:datasets} declares every dataset. We hold out 5\% of CIRR train, split by reference image, as a \emph{train-dev} set for choosing epochs. PinPoint's labels are public, but we did not open them, and we did not train or tune weights on PinPoint. LaSCo and UltraEdit were tried for the Combiner and are not used in any final system. We removed one LaSCo image that nearly duplicated a CIRR validation image (SigLIP2 cosine $\geq 0.95$).
 
 \begin{table}[t]
 \caption{Declared datasets. ``Final'' marks data used to train a model in P10 or s03.}
@@ -25,7 +25,7 @@ PinPoint~\cite{mahadev2026pinpoint} & private test & 7,635 & 109,600 & \\
 \end{tabular}
 \end{table}
 
-\paragraph{Licenses.} The Qwen and SigLIP2 weights are released under Apache~2.0 and BGE-VL under MIT. FashionIQ annotations carry the CDLA license and its product images are for research use. LaSCo's repository is MIT, with COCO~\cite{lin2014coco} terms for the images. UltraEdit is CC~BY~4.0. CIRR and its NLVR2 images are used under their authors' terms for research.
+\paragraph{Licenses.} The Qwen and SigLIP2 weights are released under Apache~2.0 and BGE-VL under MIT. FashionIQ annotations carry the CDLA license and its product images are for research use. LaSCo's repository is MIT, with COCO~\cite{lin2014coco} terms for the images. UltraEdit is CC~BY~4.0. CIRR and its NLVR2 images are used under their authors' terms for research. The mirrors from which we downloaded the CIRR and FashionIQ images carry no license tag of their own, and we did not re-check the original FashionIQ and NLVR2 terms.
 
 \paragraph{Metrics.} We report Recall@$K$, mAP@$K$ and Codabench's overall score, whose formula is not published. Our local metrics agree with the detailed scores that the server returned for P5. CIRR has one target per query, so R@1 equals mAP@1.
 
@@ -37,29 +37,32 @@ CIRR validation is the public test set, and we used it for choices that a clean 
 \label{sec:progression}
 
 \begin{table*}[t]
-\caption{Public submissions on CIRR validation. Each row describes the change from an earlier system. P1 failed on file format. Weights are for SigLIP2 block / BGE-VL-large / BGE-VL-base / Qwen3-VL-Embedding.}
+\caption{Public submissions on CIRR validation. Each row describes the change from an earlier system; P6 to P10 have no re-ranking. P1 failed on file format. R$_s$@1 is Recall@1 within CIRR's small candidate subsets. For P9, R@5 and R@10 come from a log entry that covers two weight settings. Weights are for SigLIP2 block / BGE-VL-large / BGE-VL-base / Qwen3-VL-Embedding.}
 \label{tab:progression}
 \small
-\begin{tabular}{@{}llrrrrrr@{}}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llrrrrrrr@{}}
 \toprule
- & System & Params (B) & R@1 & R@5 & R@10 & mAP@10 & Codabench \\
+ & System & Params (B) & R@1 & R@5 & R@10 & R$_s$@1 & mAP@10 & Codabench \\
 \midrule
-P2 & Caption branch: Qwen2-VL + SigLIP2, no training & 3.345 & 37.19 & 66.20 & 77.35 & 49.34 & 0.5417 \\
-P3 & P2 + Combiner + zero-shot BGE-VL (large, base) & 3.958 & 51.54 & 80.91 & 88.59 & 63.84 & 0.6796 \\
-P4 & P3 + Qwen2-VL re-ranking of the top 20 & 3.958 & 53.98 & 81.73 & 89.52 & 65.68 & 0.6963 \\
-P5 & P4 with both BGE-VL models fine-tuned & 3.958 & 58.77 & 86.06 & 92.75 & 70.49 & 0.7396 \\
-P6 & Qwen3-VL-Emb.\ (zero-shot) replaces Qwen2-VL; no re-ranking & 3.877 & 59.17 & 86.99 & 92.85 & 70.78 & 0.7435 \\
-P7 & P6 + query-side LoRA; weights 1/2.5/2/2 & 3.894 & 60.73 & 87.54 & 92.97 & 71.85 & 0.7534 \\
-P8 & P7 + must-avoid penalty & 3.894 & 60.75 & -- & -- & 71.87 & 0.7537 \\
-P9 & P6 + LoRA on language and vision layers; weights 1/1.5/1.5/2.5 & 3.900 & 60.13 & 87.92 & 93.18 & 71.74 & 0.7517 \\
-P10 & P8 with longer LoRA and BGE-VL-large training; weights 1/1.5/1.5/1.5 & 3.894 & \textbf{60.92} & 87.68 & \textbf{93.35} & \textbf{72.16} & \textbf{0.7558} \\
+P2 & Caption branch: Qwen2-VL + SigLIP2, no training & 3.345 & 37.19 & 66.20 & 77.35 & 69.17 & 49.34 & 0.5417 \\
+P3 & P2 + Combiner + zero-shot BGE-VL (large, base) & 3.958 & 51.54 & 80.91 & 88.59 & 76.58 & 63.84 & 0.6796 \\
+P4 & P3 + Qwen2-VL re-ranking of the top 20 & 3.958 & 53.98 & 81.73 & 89.52 & 79.96 & 65.68 & 0.6963 \\
+P5 & P4 with both BGE-VL models fine-tuned & 3.958 & 58.77 & 86.06 & 92.75 & 81.56 & 70.49 & 0.7396 \\
+P6 & Zero-shot Qwen3-VL-Emb.\ for Qwen2-VL; BGE-VL-base + FashionIQ & 3.877 & 59.17 & 86.99 & 92.85 & 80.17 & 70.78 & 0.7435 \\
+P7 & P6 + query-side LoRA; weights 1/2.5/2/2 & 3.894 & 60.73 & 87.54 & 92.97 & 81.10 & 71.85 & 0.7534 \\
+P8 & P7 + must-avoid penalty & 3.894 & 60.75 & -- & -- & -- & 71.87 & 0.7537 \\
+P9 & P6 + LoRA on language and vision layers; weights 1/1.5/1.5/2.5 & 3.900 & 60.13 & 87.92 & 93.18 & -- & 71.74 & 0.7517 \\
+P10 & P8 + longer LoRA, BGE-VL-large training; weights 1/1.5/1.5/1.5 & 3.894 & \textbf{60.92} & 87.68 & \textbf{93.35} & 81.39 & \textbf{72.16} & \textbf{0.7558} \\
 \bottomrule
 \end{tabular}
 \end{table*}
 
-Table~\ref{tab:progression} gives the history. The two large steps are adding trained and composed retrievers (P2 to P3, $+0.138$) and fine-tuning BGE-VL (P4 to P5, $+0.043$). Re-ranking adds $+0.017$. Replacing the 2B captioner and re-ranker with a 2B embedder (P6) keeps the quality and removes text generation and re-ranking from query time.
+Table~\ref{tab:progression} gives the history. The two large steps are adding trained and composed retrievers (P2 to P3, $+0.138$) and fine-tuning BGE-VL (P4 to P5, $+0.043$). Re-ranking adds $+0.017$. Replacing the 2B captioner and re-ranker with a 2B embedder (P6) keeps the quality and removes text generation and re-ranking from query time. Fusion weights were re-tuned at most steps, so rows show combined effects. Within P3, the Combiner and the re-weighted text raise R@1 from 37.19\% to 45.06\%, and the two BGE-VL models raise it to 51.54\%.
 
-\paragraph{Captions help weak systems.} On the first 500 queries, the change text alone reaches 36.4\% R@1, the generated caption 23.6\% and the reference image 7.0\%. The weighted sum of the three reaches 41.6\%. CIRR texts often describe the target outright, which explains the strength of text alone. The caption still adds 1.4 points of R@1 to the Combiner on the full set, but nothing once Qwen3-VL-Embedding is present (59.10\% with it, 59.17\% without, in an over-budget test at 6.09B).
+\paragraph{Baselines.} The zero-shot rows of Table~\ref{tab:single} are our baselines. BGE-VL-large is the strongest first stage in the PinPoint authors' comparison that fits our cap~\cite{mahadev2026pinpoint}. It reaches 42.74\% R@1 and 55.66\% mAP@10 on CIRR, against 60.92\% and 72.16\% for P10. The strongest zero-shot retriever we tested, Qwen3-VL-Embedding, reaches 51.28\% and 63.92\%.
+
+\paragraph{Captions help weak systems.} On the first 500 queries, the change text alone reaches 36.4\% R@1, the generated caption 23.6\% and the reference image 7.0\%. The weighted sum of the three reaches 41.6\%. CIRR texts often describe the target outright, which explains the strength of text alone. Adding the caption and the raw text together lifts the Combiner by 1.4 points of R@1 on the full set; we did not separate the two. The caption adds nothing once Qwen3-VL-Embedding is present (59.10\% with it, 59.17\% without, in an over-budget test at 6.09B).
 
 \begin{table}[t]
 \caption{Single retrievers on CIRR validation.}
@@ -97,7 +100,7 @@ Qwen3-VL-Emb. & LoRA, 1,200 steps & \textbf{54.89} & \textbf{91.17} & \textbf{67
 \subsection{RQ2: Does it transfer?}
 \label{sec:transfer}
 
-\paragraph{FashionIQ as a proxy.} Table~\ref{tab:fiq} applies the CIRR systems to product images. The raw-text term, which helps on CIRR, costs the Combiner 1.48 points of R@1. BGE-VL-base outperforms the larger BGE-VL-large here; it also saw FashionIQ \emph{training} data and the large model did not, so the comparison shows the value of in-domain data and not of model size. Fusion helps more than on CIRR: the best blend exceeds the best single model by 5.68 points of mAP@10. That blend's weights were chosen on this same split.
+\paragraph{FashionIQ as a proxy.} Table~\ref{tab:fiq} applies the CIRR systems to product images. The raw-text term, which helps on CIRR, costs the Combiner 1.48 points of R@1. BGE-VL-base outperforms the larger BGE-VL-large here; it also saw FashionIQ \emph{training} data and the large model did not, so the comparison shows the value of in-domain data and not of model size. Fusion also helps here: the best blend exceeds the best single model by 5.68 points of mAP@10 (4.86 on CIRR) and 4.91 points of R@1 (6.03 on CIRR). That blend's weights were chosen on this same split.
 
 \begin{table}[t]
 \caption{Transfer to FashionIQ validation. Weights as in Table~\ref{tab:progression}. The starred row was tuned on this split.}
@@ -138,7 +141,7 @@ s03 & Qwen3-VL-Emb.\ + LoRA and BGE-VL-base (1:1), then Qwen3-VL-Reranker on the
 \end{tabular}
 \end{table}
 
-\paragraph{PinPoint.} Table~\ref{tab:private} lists the private submissions. The systems and all weights were fixed before each run. System s03 is \emph{worse} than P10 on CIRR when its first stage is used alone (58.12\% against 60.92\% R@1), and on 100 CIRR queries its zero-shot re-ranker made no clear difference (48.0\% to 49.0\% R@1, mAP@10 63.99 to 63.71). We chose it on outside evidence. The PinPoint authors found that re-ranking helps every first stage, though not on two-image queries~\cite{mahadev2026pinpoint}. Two public repositories of other CS419 teams report relative gains in mAP@10 from the same re-ranker: about 35\% over zero-shot BGE-VL-large when re-ranking 50 candidates~\cite{hwang2026pinpoint}, and 16\% over Qwen3-VL-Embedding on 1,000 queries and a reduced gallery~\cite{amno2026improve}. These results were measured on PinPoint, so our choice of s03 is informed by published PinPoint scores, although not by our own. In our case the gain over s01 was 0.0076. We cannot say how much of it came from the re-ranker, because s03 also changed the first stage. The two systems agree on the first result for only 54.4\% of queries, and the re-ranker replaced the first result for 34.1\%.
+\paragraph{PinPoint.} Table~\ref{tab:private} lists the private submissions. The systems and all weights were fixed before each run. We built s03 after seeing the score of s01; its design and weights came from outside evidence and were fixed before it was scored. System s03 is \emph{worse} than P10 on CIRR when its first stage is used alone (58.12\% against 60.92\% R@1), and on 100 CIRR queries its zero-shot re-ranker made no clear difference (48.0\% to 49.0\% R@1, mAP@10 63.99 to 63.71). We chose it on outside evidence. The PinPoint authors found that re-ranking helps every first stage, though not on two-image queries~\cite{mahadev2026pinpoint}. Two public repositories of other CS419 teams report relative gains in mAP@10 from the same re-ranker: about 35\% over zero-shot BGE-VL-large when re-ranking 50 candidates~\cite{hwang2026pinpoint}, and 16\% over Qwen3-VL-Embedding on 1,000 queries and a reduced gallery~\cite{amno2026improve}. These results were measured on PinPoint, so our choice of s03 is informed by published PinPoint scores. In our case the gain over s01 was 0.0076, which may not be meaningful given the label errors described in Section~\ref{sec:limits}. We cannot say how much of it came from the re-ranker, because s03 also changed the first stage. The two systems agree on the first result for only 54.4\% of queries, and the re-ranker replaced the first result for 34.1\%.
 
 The level of the score cannot be compared with the public phase, which uses another dataset, or with the mAP@10 values in the PinPoint paper, since the overall score is an undisclosed aggregate.
 
@@ -153,13 +156,13 @@ The level of the score cannot be compared with the public phase, which uses anot
 \Description{Line chart. The margin gate rises faster than random selection and reaches the quality of full re-ranking at roughly half of its time.}
 \end{figure}
 
-We replay P5's cached scores with the gates of Section~\ref{sec:gate} (Figure~\ref{fig:cascade}). Full re-ranking lifts R@1 from 56.92\% to 58.77\%. The margin gate reaches 58.67\% when it re-ranks 45\% of the queries, against 57.65\% for a random 45\%, and the estimated time falls from 3.9 to 1.9~s per query. At small budgets the hybrid gate does better than the margin alone, by 0.36 points of R@1 at 25\% and 0.29 at 30\%. These gaps are small relative to the sampling error, and the thresholds were swept on the evaluation queries. We did not use the gate in a submission.
+We replay P5's cached scores with the gates of Section~\ref{sec:gate} (Figure~\ref{fig:cascade}). Full re-ranking lifts R@1 from 56.92\% to 58.77\%. The margin gate reaches 58.67\% when it re-ranks 45\% of the queries, against 57.65\% for a random 45\%, and the estimated time falls from 3.9 to 1.9~s per query (reference embeddings taken from the index). At small budgets the hybrid gate does better than the margin alone, by 0.36 points of R@1 at 25\% and 0.29 at 30\%. These gaps are small relative to the sampling error, and the thresholds were swept on the evaluation queries. We did not use the gate in a submission.
 
 \subsection{Efficiency}
 \label{sec:efficiency}
 
 \begin{table}[t]
-\caption{Cost on one NVIDIA L4 (23~GB), 16-bit weights, batched. Query times are sums of per-model batch averages, not end-to-end measurements of single queries; the SigLIP2 and Combiner share of P10 (20~ms) is an estimate. Peak memory is that of the largest single model step; keeping all models loaded needs more.}
+\caption{Cost on one NVIDIA L4 (23~GB), 16-bit weights, batched. Query times are sums of per-model batch averages, not end-to-end measurements of single queries. P5 and P10 include 34.6~ms to embed a new reference image with SigLIP2; the Combiner's own time was not measured. Step memory is the peak of the largest single model step. The last memory row is computed from the parameter counts, before activations; the unpruned embedder used for s03 would raise it to 7.8.}
 \label{tab:efficiency}
 \small
 \setlength{\tabcolsep}{3.5pt}
@@ -167,10 +170,11 @@ We replay P5's cached scores with the gates of Section~\ref{sec:gate} (Figure~\r
 \toprule
  & P5 & P10 / s01 & s03 \\
 \midrule
-First stage (ms/query) & 336 & $\approx$172 & $\approx$128 \\
+First stage (ms/query) & $\approx$371 & $\approx$190 & $\approx$128 \\
 Re-ranking, top 20 (ms/query) & 3,560 & -- & $\approx$2,020 \\
-Total (ms/query) & $\approx$3,900 & $\approx$172 & $\approx$2,150 \\
-Peak GPU memory (GiB) & 5.7 & 5.2 & 5.6 \\
+Total (ms/query) & $\approx$3,930 & $\approx$190 & $\approx$2,150 \\
+Peak memory, one step (GiB) & 5.7 & 5.2 & 5.6 \\
+Weights, all models loaded (GiB) & 7.4 & 7.3 & 7.3 \\
 \midrule
 \multicolumn{4}{@{}l@{}}{\emph{Offline index, CIRR (2,297 images)}} \\
 \multicolumn{4}{@{}l@{}}{\; SigLIP2 79~s; BGE-VL-large 53~s; -base 35~s; Qwen3-VL-Emb.\ 183~s} \\

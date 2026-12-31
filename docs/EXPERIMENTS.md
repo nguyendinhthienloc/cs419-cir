@@ -1,7 +1,7 @@
 # Experiment log
 
 Running record of decisions, runs and results, kept for the technical report. Newest entries go at the bottom of each section.
-All runs are **training-free** (no fine-tuning). Colab does inference, indexing and hyper-parameter search only.
+Sections 1–5 are training-free; trained components start in §6.
 
 ## 0. Setup (2026-12-11)
 
@@ -11,7 +11,7 @@ All runs are **training-free** (no fine-tuning). Colab does inference, indexing 
 | Image source | HF `royokong/cirr_imgs` (val split, 2,297 images; ids match the Codabench `images.csv` exactly) |
 | Local labels | Official CIRR `cap.rc2.val.json` (public): gt + `img_set` subsets for Recall_subset |
 | Compute | Google Colab Pro, NVIDIA **L4 (23 GB)**, torch 2.14 + cu130, transformers 5.27. Dev and smoke tests on a local RTX 5060 Laptop (8 GB) |
-| Storage | Google Drive `MyDrive/cs419-cir/{data,cache,outputs}`; code in the private GitHub repo `cs419-cir` |
+| Storage | Google Drive `MyDrive/cs419-cir/{data,cache,outputs}`; code in the GitHub repo `cs419-cir` (public since 2026-12-28) |
 
 ## 1. Method choice (2026-12-11)
 
@@ -129,7 +129,7 @@ The Combiner alone (R@1 43.6) already beats the whole training-free stage 1 (37.
 | Combiner only | 43.63 | 74.48 | 84.14 | 96.32 | n/a | 69.86 |
 | **caption + 3·instr + 5·combiner** | **45.06** | **76.32** | **84.74** | **96.25** | **58.01** | **71.59** |
 
-The caption still adds +1.4 R@1 on top of the trained head, so the HyDE branch is complementary to the supervised one.
+The caption and the raw instruction together add +1.4 R@1 on top of the trained head. No run separates the two, so this does not show that the caption alone helps (corrected 2026-12-31).
 
 ## 8. Re-ranking trial (500 val queries, Qwen2-VL yes/no on top-20)
 
@@ -419,7 +419,7 @@ Public-phase scores do not carry over: the private phase scores PinPoint (7,635 
 | s03 | `private-s03-optB` | `submission_private_s03-optB_20261221-1727_c22e28d.zip` | c22e28d (code v18) | **Option B (3.937B, vocabulary-pruned):** stage 1 = Qwen3-Emb LoRA `llm-s1200` + BGE-VL-base-ft, z-fused 1:1 (no SigLIP block, no negation term); stage 2 = Qwen3-VL-Reranker-2B (zero-shot) on the top 20, final = z(stage 1) + 1.0·z(rerank). 54.4% same top-1 as s01 (top-10 overlap 70.4%); the reranker changed 34.1% of stage-1 top-1s | **0.2258** (Codabench #1145101, uploaded 2026-12-22 as `submission_private_s03-optB_2026122.zip`; +0.0076 over s01) |
 
 **s03 details (Option B).** Chosen from published PinPoint evidence (re-ranking a Qwen3-Emb stage 1: +16% rel. mAP@10 in AmnO-O's repo; +35% on BGE-VL in patrick-hwang's), not from PinPoint scores.
-- Vocabulary pruning (`cir/vocab_prune.py`): both Qwen models keep 33.5K of 151,936 token-embedding rows (ids 0–31,999, every special token, every id our prompts tokenize to). `scripts/prune_vocab_check.py`: max abs difference pruned vs full **0.0** on 24 PinPoint queries (8 two-image) for Qwen3-Emb (queries and gallery) and the reranker. Parameters: Qwen3-Emb + LoRA 2.145B → 1.903B; reranker 2.128B → 1.885B; BGE-VL-base-ft 0.150B; **total 3.937B** (4.422B unpruned). Must be disclosed in the report.
+- Vocabulary pruning (`cir/vocab_prune.py`): both Qwen models keep 33.5K of 151,936 token-embedding rows (ids 0–31,999, every special token, every id our prompts tokenize to). `scripts/prune_vocab_check.py`: max abs difference pruned vs full **0.0**, for Qwen3-Emb on 24 PinPoint queries (8 two-image) and 8 gallery images, and for the reranker on 48 pairs from 12 queries (4 two-image). In the s03 run only the reranker was pruned; the Qwen3-Emb vectors came from the full model (4.180B as executed; corrected 2026-12-31). AmnO-O/Improve-Pinpoint pruned the reranker's vocabulary first (2026-12-09). Parameters: Qwen3-Emb + LoRA 2.145B → 1.903B; reranker 2.128B → 1.885B; BGE-VL-base-ft 0.150B; **total 3.937B** (4.422B unpruned). Must be disclosed in the report.
 - Reranker (`scripts/rerank_qwen3.py`): the model card's prompt and score (h·(W_yes − W_no) at the last position), Instruct "Given reference image(s) and a user request, retrieve images that satisfy the request.", `<img1>:`/`<img2>:` labels for two-image queries, ≤196 visual tokens per image. All fixed before running.
 - CIRR sanity check (first 100 val queries, top 20 of this stage 1): stage 1 R@1 48.0 / R@10 92.0 / mAP@10 63.99; w=1.0 49.0 / 90.0 / 63.71; reranker alone 44.0 / 89.0 / 58.00. Neutral in-domain (our stage 1 is fine-tuned on CIRR, the reranker is zero-shot), as expected; the case for s03 rests on PinPoint evidence.
 - CIRR val, stage 1 alone (all 4,181 queries): R@1 58.12, R@10 93.16, mAP@10 70.25 (Sub #10: 60.92 / 93.35 / 72.16).
@@ -454,5 +454,7 @@ Caveats: the simulated user knows the target and always marks; CIRR val is the p
 **Parser.** The app now uses `parse_constraints` (coordination, "black and white" kept whole). `extract_negations` stays frozen, because the submissions depend on it.
 
 **Timing correction.** §12's 2.24 s/query re-rank counts only the ~15 new pairs per query (the rest were cached). A full top 20 costs 20 × 178 ms = 3.56 s, so P5 takes about 3.9 s/query with stage 1, and Sub #10 (about 172 ms/query) is about 23× faster, not the 15× or 17× stated earlier.
+
+**Latency of P10, revised 2026-12-31.** The report now counts the measured SigLIP2 cost of a new reference image and text (34.6 + 3.4 ms) instead of a 20 ms guess: P10 about 190 ms, P5 about 371 ms + 3.56 s = 3.93 s, still about 20×. The Combiner itself was not timed.
 
 **Error of R@1.** Binomial standard error at 60.92% on 4,181 queries: 0.75 points.

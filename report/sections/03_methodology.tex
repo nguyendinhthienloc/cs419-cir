@@ -30,11 +30,11 @@ Figure~\ref{fig:system} shows the pipeline. Every retriever $m$ maps the compose
 
 \paragraph{Caption branch (training-free).} Qwen2-VL-2B-Instruct~\cite{wang2024qwen2vl} sees the reference and the change text and writes a caption of at most 30 words for the image that should be found. SigLIP2-SO400M~\cite{tschannen2025siglip2} embeds the caption, the raw text and the reference; the score is their weighted sum.
 
-\paragraph{Combiner.} A residual network with 34.6M parameters maps the SigLIP2 embeddings of reference and text to a query vector~\cite{baldrati2023clip4cir}. SigLIP2 stays frozen. We train with InfoNCE~\cite{oord2018cpc} against the full CIRR training gallery of 16,939 images, which takes 130~s for 30 epochs once features are cached.
+\paragraph{Combiner.} A residual network with 34.6M parameters maps the SigLIP2 embeddings of reference and text to a query vector~\cite{baldrati2023clip4cir}. SigLIP2 stays frozen. We train with InfoNCE~\cite{oord2018cpc} against the full CIRR training gallery of 16,939 images, which takes 130~s for 30 epochs once features are cached (AdamW, learning rate $10^{-4}$, batch size 256).
 
-\paragraph{BGE-VL} We fine-tune the text tower and the last four vision blocks of BGE-VL-base and BGE-VL-large~\cite{zhou2025megapairs} (92M and 175M trainable parameters). The large model uses CIRR only. The base model used in the later systems samples CIRR and FashionIQ at 0.7 and 0.3, to cover products.
+\paragraph{BGE-VL} We fine-tune the text tower and the last four vision blocks of BGE-VL-base and BGE-VL-large~\cite{zhou2025megapairs} (92M and 175M trainable parameters). The large model uses CIRR only. The base model used in the later systems samples CIRR and FashionIQ at 0.7 and 0.3, to cover products. The training script's default learning rates are $10^{-5}$ for text and $5\cdot10^{-6}$ for vision; batches hold 256 queries for the base model and 64 for the 5-epoch large model.
 
-\paragraph{Query-side LoRA} To Qwen3-VL-Embedding-2B we attach LoRA adapters~\cite{hu2021lora} (rank 16, $\alpha=32$, 17.4M parameters) to the language layers and train them with InfoNCE at a fixed temperature of 0.03. Targets are embeddings of the \emph{unmodified} model, computed once. At search time the adapter is active for queries and off for the gallery, so an index built with the public weights stays valid. Training peaks at 8.43~GiB.
+\paragraph{Query-side LoRA} To Qwen3-VL-Embedding-2B we attach LoRA adapters~\cite{hu2021lora} (rank 16, $\alpha=32$, 17.4M parameters) to the language layers and train them with InfoNCE at a fixed temperature of 0.03 (batch size 32, default learning rate $10^{-4}$). Targets are embeddings of the \emph{unmodified} model, computed once. At search time the adapter is active for queries and off for the gallery, so an index built with the public weights stays valid. Training peaks at 8.43~GiB. Every model was trained with a single seed.
 
 \subsection{Fusion and the must-avoid penalty}
 
@@ -52,9 +52,11 @@ Reference images are removed from the ranking. If the text contains a phrase $p$
 \subsection{Re-ranking and vocabulary pruning}
 \label{sec:pruning}
 
-A pointwise re-ranker reads the query and one candidate and returns the difference between its ``yes'' and ``no'' logits. The result is standardized and added to the first-stage score. Early systems reuse Qwen2-VL-2B for this. The last private system uses Qwen3-VL-Reranker-2B~\cite{li2026qwen3vlembedding} without fine-tuning, with the prompt of its model card.
+A pointwise re-ranker reads the query and one candidate and returns the difference between its ``yes'' and ``no'' logits. The result is standardized and added to the standardized first-stage score, with weight 0.75 in P4, 0.5 in P5 and 1.0 in s03. Early systems reuse Qwen2-VL-2B for this. The last private system uses Qwen3-VL-Reranker-2B~\cite{li2026qwen3vlembedding} without fine-tuning, with the prompt of its model card.
 
-Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B together exceed the cap: with BGE-VL-base the total is 4.422B. Both carry a token table of 151,936 rows, of which our English prompts touch few. We keep about 33.5K rows: ids 0--31,999, all special tokens and every id that our prompts produce. This removes about 0.24B parameters from each model and brings the total to 3.937B. On 24 PinPoint queries, eight of them with two images, the pruned and full models gave identical outputs (maximum absolute difference 0.0). The check uses inputs only, no relevance labels. The pruned pipeline would need the missing rows back to serve text outside this vocabulary.
+Qwen3-VL-Embedding-2B and Qwen3-VL-Reranker-2B together exceed the cap: with BGE-VL-base the total is 4.422B. Both carry a token table of 151,936 rows, of which our English prompts touch few. We keep about 33.5K rows: ids 0--31,999, all special tokens and every id that our prompts produce. This removes about 0.24B parameters from each model and brings the total to 3.937B. Another CS419 team had already pruned the re-ranker's vocabulary to meet the cap~\cite{amno2026improve}; we apply the same idea to both models. Their pipeline also pairs a CIRR-tuned Qwen3-VL-Embedding with this re-ranker and labels the images of two-image queries, as s03 does.
+
+Removing unused rows cannot change an output: every kept row is copied unchanged, and the code stops if a removed id occurs. We also checked this. The embedder gave identical vectors on 24 PinPoint queries (eight with two images) and eight gallery images, and the re-ranker gave identical scores on 48 pairs from 12 queries (four with two images). For s03 the re-ranker ran pruned, but the query and gallery vectors were computed with the unpruned embedder. The models as executed therefore held 4.180B parameters, and the 3.937B count relies on this equivalence. The kept rows were chosen from the text of all test queries, without relevance labels. The pruned pipeline would need the missing rows back to serve text outside this vocabulary.
 
 \begin{table}[t]
 \caption{Parameters of the submitted systems, in billions. P5, P10: public phase; s03: private phase. Totals are computed before rounding.}
@@ -74,7 +76,8 @@ BGE-VL-base & 0.150 & 0.150 & 0.150 \\
 \midrule
 Total (cap: 4.000) & 3.958 & 3.894 & 3.937 \\
 \bottomrule
-\multicolumn{4}{@{}l@{}}{\footnotesize $^\dagger$ After vocabulary pruning; 4.422 in total without it.}
+\multicolumn{4}{@{}l@{}}{\footnotesize $^\dagger$ After vocabulary pruning; 4.422 in total without it. The s03 vectors were}\\
+\multicolumn{4}{@{}l@{}}{\footnotesize computed with the unpruned embedder (Section~\ref{sec:pruning}).}
 \end{tabular}
 \end{table}
 

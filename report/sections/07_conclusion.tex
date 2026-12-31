@@ -1,12 +1,12 @@
 \section{Conclusion}
 
-\textbf{RQ1.} Under a 4B cap, parameters were best spent on retrievers trained for composed queries. Fine-tuning them gave more than re-ranking, and one strong 2B embedder replaced a 2B captioner and re-ranker at about a twentieth of the query time. \textbf{RQ2.} Gains on CIRR did not carry over in order: on PinPoint, a smaller first stage with a zero-shot re-ranker scored higher than our best CIRR system, by a small margin. \textbf{RQ3.} Re-ranking about half of the queries, selected by score margin, kept nearly all of the benefit in a replay on CIRR. \textbf{RQ4.} For simulated users, two marks per page recovered more than half of the targets that paging alone had missed after four pages, using only stored vectors.
+\textbf{RQ1.} Under a 4B cap, parameters were best spent on retrievers trained for composed queries. Fine-tuning them gave more than re-ranking, and one strong 2B embedder replaced a 2B captioner and re-ranker at about a twentieth of the query time. \textbf{RQ2.} Gains on CIRR did not carry over in order: on PinPoint, a smaller first stage with a zero-shot re-ranker scored higher than our best CIRR system, by a margin that may not be meaningful. \textbf{RQ3.} Re-ranking about half of the queries, selected by score margin, kept nearly all of the benefit in a replay on CIRR. \textbf{RQ4.} For simulated users, two marks per page recovered more than half of the targets that paging alone had missed after four pages, using only stored vectors.
 
 The gate and the feedback were not part of a submission. The next experiments are to apply the gate to the PinPoint re-ranker, which would cut its cost, and to test Simage with real users.
 
 \section*{Statements}
 
-\paragraph{Reproducibility and data availability.} Code, tests, the experiment log and instructions are in the project repository, \url{https://github.com/nguyendinhthienloc/cs419-cir}, which is public. Model weights and datasets are public and cited above; apart from the examples in our figures and video, we redistribute none of the images.
+\paragraph{Reproducibility and data availability.} Code, tests, the experiment log and instructions are in the project repository, \url{https://github.com/nguyendinhthienloc/cs419-cir}, which is public. The pretrained weights and the datasets are public and cited above. Our fine-tuned weights are not public at the time of writing; the repository contains the scripts and commands that train them. Apart from the examples in our figures and video, we redistribute none of the images.
 
 \paragraph{Ethics.} The study uses public datasets and simulated users, and no human participants took part. The image collections contain photographs of people taken from the web. We did not try to identify anyone. A retrieval system can reproduce biases of its training data, which we did not measure.
 

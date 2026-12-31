@@ -65,6 +65,8 @@ Added for the report (2026-12-24):
 | **Cascade ranking** | `scripts/eval_cascade.py` (background) | Wang, Lin, Metzler, SIGIR 2011, doi [10.1145/2009916.2009934](https://doi.org/10.1145/2009916.2009934) | `wang2011cascade` |
 | **TIRG** (origin of the task) | Background | Vo et al., CVPR 2019, doi [10.1109/CVPR.2019.00660](https://doi.org/10.1109/CVPR.2019.00660) | `vo2019tirg` |
 | **CIR survey** | Background | Song et al., ACM TOIS 2025, doi [10.1145/3767328](https://doi.org/10.1145/3767328) | `song2025survey` |
+| **Vocabulary pruning of Qwen3-VL-Reranker-2B** | Prior work for `cir/vocab_prune.py` | [AmnO-O/Improve-Pinpoint](https://github.com/AmnO-O/Improve-Pinpoint), RESULTS.md Phase 5 (2026-12-09) | `amno2026improve` |
+| **PinPoint v2.0 release notes** | Limitations section; README only, no label file opened | [pinterest/pinpoint-dataset](https://github.com/pinterest/pinpoint-dataset) (read 2026-12-31) | `pinpoint2026v2` |
 | **Evidence for the s03 re-ranker** | Choice of s03 | Course repositories [patrick-hwang/CS419_cir_pinpoint](https://github.com/patrick-hwang/CS419_cir_pinpoint), [AmnO-O/Improve-Pinpoint](https://github.com/AmnO-O/Improve-Pinpoint) | `hwang2026pinpoint`, `amno2026improve` |
 
 Further CIR papers are discussed in the research notes but not built on. Their links are in `docs/research/cir_landscape_2026.md` (Sources) and `docs/research/pinpoint_papers.md`. Add BibTeX entries for any of them that the report cites.

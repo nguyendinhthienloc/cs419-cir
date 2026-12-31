@@ -3,7 +3,7 @@
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=0.80\textwidth]{demo}
+\includegraphics[width=\textwidth]{demo_crop}
 \caption{Simage after one query. The app has read ``no people'' as a constraint and shows it in an editable box. A click on a result can refine from it, ask for more like it, or ask for less like it.}
 \label{fig:demo}
 \Description{Screenshot of the web application with a reference photo of a dog, a text box, a constraint box and a grid of result images.}
@@ -23,7 +23,7 @@ A ranked list is rarely the end of a visual search. A shopper sees the results, 
 
 The app parses constraints with a newer routine than our submissions. It handles coordination (``no hats or scarves'') and keeps ``black and white'' whole. The submissions used an earlier parser, which we froze to keep them reproducible.
 
-The version in our demonstration video uses zero-shot BGE-VL-large and -base and a small SigLIP model, 0.780B parameters in total, over the 2,297 CIRR images. It is not the submitted system. On a laptop with an RTX 5060 (8~GB), searches in the browser took about 190 to 390~ms, and about 2~s without a GPU. The code also has a mode that adds Qwen3-VL-Embedding and the re-ranker.
+The version in our demonstration video uses zero-shot BGE-VL-large and -base and a small SigLIP model, 0.780B parameters in total, over the 2,297 CIRR images. It is not the submitted system. The scores of 0.76 and 0.23 given at the end of the video belong to our larger competition systems, P10 and s03. The video is \texttt{demo/video/simage.mp4} in the repository. On a laptop with an RTX 5060 (8~GB), searches in the browser took about 190 to 390~ms, and about 2~s without a GPU. The code also has a mode that adds Qwen3-VL-Embedding and the re-ranker.
 
 \subsection{RQ4: Does feedback find the target sooner?}
 
@@ -51,7 +51,7 @@ One of each, with Qwen3-VL-Emb. & 89.22 & \textbf{96.09} & \textbf{97.92} & \tex
 \end{tabular}
 \end{table}
 
-\paragraph{Results.} One mark of each kind raises the share found within four pages from 95.07\% to 97.97\% (Table~\ref{tab:feedback}). The gain is 2.9 points (95\% interval 2.18 to 3.64), and it removes more than half of the remaining failures. Each kind of mark helps alone, and ``more'' helps more than ``less''. By page four, feedback on the 0.58B scorer (97.97\%) slightly exceeds plain paging with a scorer that has the 2.1B embedder as well (97.34\%). The larger model keeps a clear lead on the first page, where no feedback exists yet. The two are complementary, and using both gives 98.79\%.
+\paragraph{Results.} One mark of each kind raises the share found within four pages from 95.07\% to 97.97\% (Table~\ref{tab:feedback}). The gain is 2.9 points (95\% interval 2.18 to 3.64), and it removes more than half of the remaining failures. Each kind of mark helps alone. With this scorer ``more'' gains more than ``less'', but the intervals overlap, and with Qwen3-VL-Embedding in the scorer the two are level (98.21\% and 98.16\%). By page four, feedback on the 0.58B scorer (97.97\%) is close to plain paging with a scorer that has the 2.1B embedder as well (97.34\%). The comparison is not free: feedback costs the user up to six marks by page four, and the larger model costs none. The larger model keeps a clear lead on the first page, where no feedback exists yet. The two are complementary, and using both gives 98.79\%.
 
 Careless marks reduce the benefit. With half of the marks placed at random, results on page two fall slightly below the baseline and recover by page four. Fully random marks do harm. This matters for the interface: feedback should stay optional and reversible, which is why the history lets the user undo a step.
 
