@@ -4,7 +4,7 @@
 
 - **Report:** `report/main.tex` + `report/sections/`, ACM SIGIR format, complete draft. Build with `latexmk -pdf main.tex` in `report/` (writes `report/main.pdf`, git-ignored). Red `[...]` text marks what only the team can fill in: teammates, contributions, funding and competing interests, repository access.
 - **Demo video:** `demo/video/simage.mp4`; how to rebuild it is in `demo/README.md`.
-- **Still open:** the Codabench score of s02 was never logged; if known, add it to EXPERIMENTS.md §22 and Table 6 of the report.
+- **Final private rank: 13th of 17** (s03, 0.2258; first place 0.3063); final public rank 11th of 15 (0.7558). s02 was never submitted. Both phases closed on 2026-12-30 23:59 local, so no new scores are possible.
 - §6 below is history: the PinPoint runs are done.
 
 Tool/MCP setup: `docs/TOOLING.md`. Project rules: `CLAUDE.md`.
@@ -80,7 +80,7 @@ Done (branch `pinpoint-private-split`; code zip v15 = 34f6646):
 
 Done on Colab (2026-12-21, L4): all four models' PinPoint caches are on Drive (`cache/<model>/index_private.npz`, `cq_emb_private.npy`; SigLIP `ref_emb_private.npy`, `instr_emb_private.npy`), so new fusion variants need only `write_fused.py` (minutes, CPU is fine). Restore after a reset: unzip the latest code zip and `data/pinpoint_images.zip` (only needed to re-embed).
 
-Private submissions (table in EXPERIMENTS.md §22; the user uploads, 5/day, deadline Dec 23):
+Private systems (table in EXPERIMENTS.md §22; s02 was never uploaded):
 - s01 `private-sub10`: Sub #10 recipe → `submission_private_s01-sub10_20261221-1155_34f6646.zip`.
 - s02 `private-s02-noinstr`: same but `--siglip-weights 0,0,0,5` (drops the instruction term, which hurt FashionIQ val R@1 by 1.48 in §21; chosen before any PinPoint score) → `submission_private_s02-noinstr_20261221-1206_7e997f2.zip`. 89.6% same top-1 as s01.
 

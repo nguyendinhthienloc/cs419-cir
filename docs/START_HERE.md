@@ -29,8 +29,8 @@ Mọi kết quả nằm trong [EXPERIMENTS.md](EXPERIMENTS.md), bối cảnh k�
 
 ## 3. Còn gì để làm
 Bắt buộc trước 31/12:
-- [ ] Điền các chỗ `[...]` màu đỏ trong [report/](../report): tên thành viên, đóng góp, tài trợ.
-- [ ] Ghi điểm Codabench của s02 nếu ai còn nhớ hoặc xem lại được (EXPERIMENTS.md §22).
+- [ ] Điền các chỗ `[...]` màu đỏ trong [report/](../report): tên thành viên, đóng góp.
+- [x] s02 chưa từng được nộp nên không có điểm. Hạng cuối: private 13/17, public 11/15 (EXPERIMENTS.md §22).
 
 Ý tưởng để thử:
 - [ ] Fine-tune `Qwen3-VL-Reranker-2B`. Hiện nó chạy zero-shot; repo chưa có script train.
@@ -56,7 +56,7 @@ Các link Drive chỉ mở được khi chủ thư mục đã share cho email Go
 | Combiner | [combiner.pt](https://drive.google.com/file/d/1KIoUZ16RoNgrIDjLfVMPtrSBeq4gUl-M/view) | |
 | Embedding đã tính sẵn | [cache](https://drive.google.com/drive/folders/1J3WLNwX6118iLPt_c9C7v2YIJsfwkVu5) | |
 | Kết quả các lần chạy | [outputs](https://drive.google.com/drive/folders/1xaYDIzyseD94wXS2ICkuCh9C69sloV2j) | |
-| Zip đã nộp | [s01](https://drive.google.com/file/d/17KDxJnMt5n0jkQhNNaOMB6gQkmujNQ7w/view), [s02](https://drive.google.com/file/d/1BXIwYDrX4WDvkAWWGMWwSJmvbhseyv5U/view), [s03 (tốt nhất)](https://drive.google.com/file/d/1CyRhnw8sBimtk9wjFAEPjEOTlIGKgk-R/view) | 4 MB |
+| Zip kết quả (s02 không nộp) | [s01](https://drive.google.com/file/d/17KDxJnMt5n0jkQhNNaOMB6gQkmujNQ7w/view), [s02](https://drive.google.com/file/d/1BXIwYDrX4WDvkAWWGMWwSJmvbhseyv5U/view), [s03 (tốt nhất)](https://drive.google.com/file/d/1CyRhnw8sBimtk9wjFAEPjEOTlIGKgk-R/view) | 4 MB |
 
 Link công khai: [repo](https://github.com/nguyendinhthienloc/cs419-cir), [Codabench](https://www.codabench.org/competitions/18798/), [PinPoint](https://github.com/pinterest/pinpoint-dataset), [ảnh CIRR val trên HF](https://huggingface.co/datasets/royokong/cirr_imgs), [ảnh CIRR train trên HF](https://huggingface.co/datasets/pingzhili/nlvr2).
 Model gốc: [Qwen3-VL-Embedding-2B](https://huggingface.co/Qwen/Qwen3-VL-Embedding-2B), [Qwen3-VL-Reranker-2B](https://huggingface.co/Qwen/Qwen3-VL-Reranker-2B), [BGE-VL-large](https://huggingface.co/BAAI/BGE-VL-large), [BGE-VL-base](https://huggingface.co/BAAI/BGE-VL-base), [SigLIP2](https://huggingface.co/google/siglip2-so400m-patch14-384).

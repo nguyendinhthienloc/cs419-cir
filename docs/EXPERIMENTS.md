@@ -412,10 +412,12 @@ Public-phase scores do not carry over: the private phase scores PinPoint (7,635 
 
 ### Submission history (Codabench private phase, PinPoint)
 
+Final private leaderboard, read 2026-12-31 after both phases closed (2026-12-30 23:59 local): s03 is **13th of 17 entries** (two entries score 0.0). First place 0.3063, 12th 0.2262. s03 in detail: mAP@1 0.3126, R@1 0.0520, mAP@5 0.2224, R@5 0.1769, mAP@10 0.2003, R@10 0.2564, mAP@25 0.1997, R@25 0.3328, mAP@50 0.2102, R@50 0.4079. We used 2 of 50 private submissions. Final public leaderboard: Sub #10 (0.7558) is 11th of 15; first place 0.8250.
+
 | # | Run | Zip | Commit | System | Codabench |
 |---|---|---|---|---|---|
 | s01 | `private-sub10` | `submission_private_s01-sub10_20261221-1155_34f6646.zip` | 34f6646 (code v15) | Sub #10 recipe (3.894B) | **0.2182** (Codabench #1139174, 2026-12-21 18:59 local; 10th; 5th place 0.23, 6th–9th 0.2225–0.2283) |
-| s02 | `private-s02-noinstr` | `submission_private_s02-noinstr_20261221-1206_7e997f2.zip` | 7e997f2 (code v16) | s01 without the SigLIP instruction term (`--siglip-weights 0,0,0,5`); chosen from FashionIQ val §21 (instr term −1.48 R@1 cross-domain), before any PinPoint score. 89.6% same top-1 as s01, 93.4% top-10 overlap | pending |
+| s02 | `private-s02-noinstr` | `submission_private_s02-noinstr_20261221-1206_7e997f2.zip` | 7e997f2 (code v16) | s01 without the SigLIP instruction term (`--siglip-weights 0,0,0,5`); chosen from FashionIQ val §21 (instr term −1.48 R@1 cross-domain), before any PinPoint score. 89.6% same top-1 as s01, 93.4% top-10 overlap | not submitted (Codabench lists only s01 and s03; checked 2026-12-31) |
 | s03 | `private-s03-optB` | `submission_private_s03-optB_20261221-1727_c22e28d.zip` | c22e28d (code v18) | **Option B (3.937B, vocabulary-pruned):** stage 1 = Qwen3-Emb LoRA `llm-s1200` + BGE-VL-base-ft, z-fused 1:1 (no SigLIP block, no negation term); stage 2 = Qwen3-VL-Reranker-2B (zero-shot) on the top 20, final = z(stage 1) + 1.0·z(rerank). 54.4% same top-1 as s01 (top-10 overlap 70.4%); the reranker changed 34.1% of stage-1 top-1s | **0.2258** (Codabench #1145101, uploaded 2026-12-22 as `submission_private_s03-optB_2026122.zip`; +0.0076 over s01) |
 
 **s03 details (Option B).** Chosen from published PinPoint evidence (re-ranking a Qwen3-Emb stage 1: +16% rel. mAP@10 in AmnO-O's repo; +35% on BGE-VL in patrick-hwang's), not from PinPoint scores.
