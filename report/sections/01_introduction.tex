@@ -16,7 +16,7 @@ Under such a cap, every model displaces another. A 2B vision-language model (VLM
 \begin{itemize}
   \item A step-by-step account of nine scored public submissions, from 0.5417 to 0.7558, with ablations of the main components (Section~\ref{sec:progression}).
   \item Query-side adaptation of Qwen3-VL-Embedding-2B~\cite{li2026qwen3vlembedding} against a frozen gallery, so that fine-tuning does not require re-indexing (Section~\ref{sec:retrievers}).
-  \item An application of vocabulary pruning, used earlier by another CS419 team for the re-ranker~\cite{amno2026improve}, to both the embedder and the re-ranker. The two 2B models and BGE-VL-base then count 3.937B parameters (Section~\ref{sec:pruning}).
+  \item An application of vocabulary pruning, used earlier by another CS419 team for the re-ranker\footnote{\label{fn:improve}\url{https://github.com/AmnO-O/Improve-Pinpoint}, read in December 2026.}, to both the embedder and the re-ranker. The two 2B models and BGE-VL-base then count 3.937B parameters (Section~\ref{sec:pruning}).
   \item An uncertainty-gated cascade for the re-ranker (Section~\ref{sec:cascade}).
   \item \emph{Simage}, a working prototype with relevance feedback, persistent constraints and two-image queries, together with a simulated-user evaluation of the feedback (Section~\ref{sec:demo}).
 \end{itemize}

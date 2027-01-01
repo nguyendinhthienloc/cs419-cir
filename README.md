@@ -35,7 +35,7 @@ Source: [CS419-Project-Description.pdf](docs/CS419-Project-Description.pdf) (CS4
 HyDE's idea of generating the target and then searching with it carries over to CIR. Training-free zero-shot CIR methods such as CIReVL (Karthik et al., ICLR 2024) caption the reference image, ask an LLM to rewrite that caption with the modification text into a **description of the target image**, and retrieve with CLIP text-to-image. The generated caption plays the role of HyDE's hypothetical document. Check the parameter count of the captioner + LLM + CLIP against the 4B cap.
 
 ## Status
-- Codabench: https://www.codabench.org/competitions/18798/ . Public phase (CIRR val): best **0.7558** (Sub #10). Private phase (PinPoint): best logged score **0.2258** (s03). Codabench closed on Dec 23.
+- Codabench: https://www.codabench.org/competitions/18798/ . Public phase (CIRR val): best **0.7558** (Sub #10). Private phase (PinPoint): best score **0.2258** (s03, 13th of 17). Codabench closed on Dec 30.
 - Current state and next steps: [docs/HANDOFF.md](docs/HANDOFF.md). Every result: [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md).
 
 ## Repository layout
